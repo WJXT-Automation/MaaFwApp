@@ -4,6 +4,7 @@ package com.aliothmoon.maafw.bridge;
 import com.aliothmoon.maafw.remote.internal.ActivityUtils;
 import com.aliothmoon.maafw.remote.internal.PrimaryDisplayManager;
 import com.aliothmoon.maafw.third.Ln;
+import com.aliothmoon.maafw.third.wrappers.ServiceManager;
 
 import java.util.Locale;
 
@@ -41,6 +42,17 @@ public final class DriverClass {
             awaitFirstFrame();
         }
         return ret;
+    }
+
+    public static boolean stopApp(String packageName) {
+        String target = ActivityUtils.packageNameOf(packageName);
+        if (target == null || target.trim().isEmpty()) {
+            Ln.e(TAG + ": stopApp received an empty package name");
+            return false;
+        }
+        boolean result = ServiceManager.getActivityManager().forceStopPackage(target);
+        Ln.i(TAG + ": stopApp(" + target + ") result=" + result);
+        return result;
     }
 
     private static void awaitFirstFrame() {
@@ -97,5 +109,11 @@ public final class DriverClass {
         boolean result = InputControlUtils.keyUp(keyCode, displayId);
         Ln.i(TAG + ": keyUp result=" + result);
         return result;
+    }
+
+    public static boolean inputText(String text, int displayId) {
+        Ln.i(TAG + ": inputText(length=" + (text == null ? 0 : text.length())
+                + ", displayId=" + displayId + ")");
+        return InputControlUtils.inputText(text, displayId);
     }
 }

@@ -103,9 +103,13 @@ class RemoteServiceImpl : RemoteService.Stub() {
             return false
         }
         return runCatching {
-            ServiceManager.getActivityManager().forceStopPackage(target)
-            Ln.i("$TAG: force-stopped $target")
-            true
+            val stopped = ServiceManager.getActivityManager().forceStopPackage(target)
+            if (stopped) {
+                Ln.i("$TAG: force-stopped $target")
+            } else {
+                Ln.w("$TAG: failed to force-stop $target")
+            }
+            stopped
         }.getOrElse {
             Ln.w("$TAG: stopTargetApp failed: ${'$'}it")
             false

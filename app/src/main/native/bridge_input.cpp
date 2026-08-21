@@ -9,7 +9,9 @@ static jmethodID g_touch_move_method = nullptr;
 static jmethodID g_touch_up_method = nullptr;
 static jmethodID g_key_down_method = nullptr;
 static jmethodID g_key_up_method = nullptr;
+static jmethodID g_input_text_method = nullptr;
 static jmethodID g_start_app_method = nullptr;
+static jmethodID g_stop_app_method = nullptr;
 
 /* upcall 落到 DriverClass -> InputControlUtils/ActivityUtils，那边全是对隐藏 API 的反射，
  * 各家 ROM 上抛异常是常态。异常挂在 JNIEnv 上不清掉，下一次 JNI 调用就是未定义行为——
@@ -80,6 +82,41 @@ static int UpcallStartApp(JNIEnv *env, const char *packageName, int displayId, b
     return ret;
 }
 
+static int UpcallStopApp(JNIEnv *env, const char *packageName) {
+    if (!env || !packageName || !g_driver_clz || !g_stop_app_method) {
+        LOGE("UpcallStopApp: not ready env=%p pkg=%p clz=%p mid=%p",
+             (void *) env, (void *) packageName, (void *) g_driver_clz,
+             (void *) g_stop_app_method);
+        return -1;
+    }
+
+    LOGI("UpcallStopApp: len=%zu", strnlen(packageName, 4096));
+    jstring jPackageName = env->NewStringUTF(packageName);
+    if (!jPackageName || CheckJNIException(env, "NewStringUTF(stopApp)")) {
+        return -1;
+    }
+    jboolean result = env->CallStaticBooleanMethod(
+            g_driver_clz, g_stop_app_method, jPackageName);
+    int ret = FinishUpcall(env, result, "DriverClass.stopApp");
+    env->DeleteLocalRef(jPackageName);
+    return ret;
+}
+
+static int UpcallInputText(JNIEnv *env, const char *text, int displayId) {
+    if (!env || !text || !g_driver_clz || !g_input_text_method) {
+        return -1;
+    }
+    jstring jText = env->NewStringUTF(text);
+    if (!jText || CheckJNIException(env, "NewStringUTF(inputText)")) {
+        return -1;
+    }
+    jboolean result = env->CallStaticBooleanMethod(
+            g_driver_clz, g_input_text_method, jText, displayId);
+    int ret = FinishUpcall(env, result, "DriverClass.inputText");
+    env->DeleteLocalRef(jText);
+    return ret;
+}
+
 bool InitInputBridge(JavaVM *vm, JNIEnv *env, const char *driverClassName) {
     g_jvm = vm;
     LOGI("InitInputBridge: vm=%p env=%p class=%s", (void *) vm, (void *) env, driverClassName);
@@ -103,11 +140,16 @@ bool InitInputBridge(JavaVM *vm, JNIEnv *env, const char *driverClassName) {
     g_touch_up_method = env->GetStaticMethodID(g_driver_clz, "touchUp", "(III)Z");
     g_key_down_method = env->GetStaticMethodID(g_driver_clz, "keyDown", "(II)Z");
     g_key_up_method = env->GetStaticMethodID(g_driver_clz, "keyUp", "(II)Z");
+    g_input_text_method = env->GetStaticMethodID(
+            g_driver_clz, "inputText", "(Ljava/lang/String;I)Z");
     g_start_app_method = env->GetStaticMethodID(g_driver_clz, "startApp", "(Ljava/lang/String;IZ)Z");
+    g_stop_app_method = env->GetStaticMethodID(
+            g_driver_clz, "stopApp", "(Ljava/lang/String;)Z");
 
     if (CheckJNIException(env, "GetStaticMethodID(DriverClass)") ||
         !g_touch_down_method || !g_touch_move_method || !g_touch_up_method ||
-        !g_key_down_method || !g_key_up_method || !g_start_app_method) {
+        !g_key_down_method || !g_key_up_method || !g_input_text_method || !g_start_app_method ||
+        !g_stop_app_method) {
         ReleaseInputBridge(env);
         return false;
     }
@@ -121,7 +163,9 @@ void ReleaseInputBridge(JNIEnv *env) {
     g_touch_up_method = nullptr;
     g_key_down_method = nullptr;
     g_key_up_method = nullptr;
+    g_input_text_method = nullptr;
     g_start_app_method = nullptr;
+    g_stop_app_method = nullptr;
 
     if (g_driver_clz && env) {
         env->DeleteGlobalRef(g_driver_clz);
@@ -181,10 +225,15 @@ BRIDGE_API int DispatchInputMessage(MethodParam param) {
                                       param.display_id);
         case KEY_UP:
             return UpcallInputControl(env, KEY_UP, 0, 0, param.args.key.key_code, param.display_id);
+        case INPUT:
+            return UpcallInputText(env, param.args.input.text, param.display_id);
         case START_GAME:
             return UpcallStartApp(env, param.args.start_game.package_name, param.display_id,
                                   param.args.start_game.force_stop != 0);
+        case STOP_GAME:
+            return UpcallStopApp(env, param.args.stop_game.package_name);
         default:
-            return 0;
+            LOGE("DispatchInputMessage: unsupported method=%d", param.method);
+            return -1;
     }
 }

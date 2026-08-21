@@ -43,7 +43,7 @@ struct StartGameArgs {
 };
 
 struct StopGameArgs {
-    const char *client_type;
+    const char *package_name;
 };
 
 struct InputArgs {

@@ -1,14 +1,19 @@
 package com.aliothmoon.maafw.bridge;
 
 import android.app.UiAutomation;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
 import android.os.RemoteException;
 import android.os.SystemClock;
 import android.view.InputDevice;
 import android.view.InputEvent;
 import android.view.KeyEvent;
+import android.view.KeyCharacterMap;
 import android.view.MotionEvent;
 
 import com.aliothmoon.maafw.ITouchEventCallback;
+import com.aliothmoon.maafw.third.FakeContext;
 import com.aliothmoon.maafw.third.Ln;
 import com.aliothmoon.maafw.third.wrappers.InputManager;
 import com.aliothmoon.maafw.third.wrappers.ServiceManager;
@@ -20,6 +25,8 @@ public final class InputControlUtils {
 
     private static InputManager manager;
     private static volatile ITouchEventCallback touchCallback;
+    /** Text injection must be atomic: multiple agents can otherwise interleave key pairs. */
+    private static final Object TEXT_INPUT_LOCK = new Object();
 
     private static InputManager getManager() {
         if (manager == null) {
@@ -162,5 +169,87 @@ public final class InputControlUtils {
         }
 
         return getManager().injectInputEvent(keyEvent, InputManager.INJECT_INPUT_EVENT_MODE_ASYNC);
+    }
+
+    /** Inject text into the focused editor on the requested display. */
+    public static boolean inputText(String text, int displayId) {
+        if (text == null || text.isEmpty()) {
+            return true;
+        }
+        synchronized (TEXT_INPUT_LOCK) {
+            if (inputTextViaClipboard(text, displayId)) {
+                return true;
+            }
+            Ln.w(TAG + ": clipboard paste unavailable; falling back to key events");
+            return inputTextAsKeyEvents(text, displayId);
+        }
+    }
+
+    private static boolean inputTextViaClipboard(String text, int displayId) {
+        ClipboardManager clipboard = (ClipboardManager) FakeContext.get()
+                .getSystemService(Context.CLIPBOARD_SERVICE);
+        if (clipboard == null) {
+            return false;
+        }
+
+        ClipData previous = null;
+        boolean hadPrevious = false;
+        try {
+            hadPrevious = clipboard.hasPrimaryClip();
+            if (hadPrevious) {
+                previous = clipboard.getPrimaryClip();
+            }
+            clipboard.setPrimaryClip(ClipData.newPlainText("", text));
+            return clickKeyForText(KeyEvent.KEYCODE_PASTE, displayId);
+        } catch (RuntimeException e) {
+            Ln.w(TAG + ": clipboard paste failed", e);
+            return false;
+        } finally {
+            try {
+                if (hadPrevious && previous != null) {
+                    clipboard.setPrimaryClip(previous);
+                } else {
+                    clipboard.clearPrimaryClip();
+                }
+            } catch (RuntimeException e) {
+                Ln.w(TAG + ": could not restore clipboard", e);
+            }
+        }
+    }
+
+    private static boolean clickKeyForText(int keyCode, int displayId) {
+        long downTime = SystemClock.uptimeMillis();
+        KeyEvent down = new KeyEvent(downTime, downTime, KeyEvent.ACTION_DOWN, keyCode, 0);
+        if (!setDisplayId(down, displayId) || !getManager().injectInputEvent(
+                down, InputManager.INJECT_INPUT_EVENT_MODE_WAIT_FOR_FINISH)) {
+            return false;
+        }
+        long upTime = SystemClock.uptimeMillis();
+        KeyEvent up = new KeyEvent(downTime, upTime, KeyEvent.ACTION_UP, keyCode, 0);
+        return setDisplayId(up, displayId) && getManager().injectInputEvent(
+                up, InputManager.INJECT_INPUT_EVENT_MODE_WAIT_FOR_FINISH);
+    }
+
+    private static boolean inputTextAsKeyEvents(String text, int displayId) {
+        KeyEvent[] events = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD)
+                .getEvents(text.toCharArray());
+        if (events == null || events.length == 0) {
+            Ln.e(TAG + ": no key events for input text");
+            return false;
+        }
+        for (int index = 0; index < events.length; index++) {
+            KeyEvent event = events[index];
+            if (!setDisplayId(event, displayId)) {
+                Ln.e(TAG + ": cannot set display for text event " + index);
+                return false;
+            }
+            if (!getManager().injectInputEvent(
+                    event, InputManager.INJECT_INPUT_EVENT_MODE_WAIT_FOR_FINISH)) {
+                Ln.e(TAG + ": text event injection failed at " + index
+                        + "/" + events.length + ", keyCode=" + event.getKeyCode());
+                return false;
+            }
+        }
+        return true;
     }
 }
