@@ -19,7 +19,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
@@ -45,6 +47,7 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -121,24 +124,30 @@ internal fun LivePreview(
     content: (@Composable () -> Unit)?,
     onEnterFullscreen: () -> Unit,
 ) {
-    val cardModifier = Modifier
+    val previewRatio = resolution?.aspectRatio ?: (16f / 9f)
+    val hostModifier = Modifier
         .fillMaxWidth()
         .padding(top = MaaDesignTokens.Spacing.md)
-        .aspectRatio(resolution?.aspectRatio ?: (16f / 9f))
-    if (content == null) {
-        MaaCardSurface(modifier = cardModifier) { LivePreviewIdleArt() }
-        return
-    }
-    MaaCardSurface(modifier = cardModifier.maaClickable(onClick = onEnterFullscreen)) {
-        Box(Modifier.fillMaxSize()) {
-            content()
-            PreviewStatusMask(surfaceReady = surfaceReady, running = running)
-            WatchdogStatusBadge(
-                state = watchdogState,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(MaaDesignTokens.Spacing.sm),
-            )
+        .height(220.dp)
+    Box(modifier = hostModifier, contentAlignment = Alignment.Center) {
+        val cardModifier = Modifier
+            .fillMaxHeight()
+            .aspectRatio(previewRatio)
+        if (content == null) {
+            MaaCardSurface(modifier = cardModifier) { LivePreviewIdleArt() }
+        } else {
+            MaaCardSurface(modifier = cardModifier.maaClickable(onClick = onEnterFullscreen)) {
+                Box(Modifier.fillMaxSize()) {
+                    content()
+                    PreviewStatusMask(surfaceReady = surfaceReady, running = running)
+                    WatchdogStatusBadge(
+                        state = watchdogState,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(MaaDesignTokens.Spacing.sm),
+                    )
+                }
+            }
         }
     }
 }
@@ -193,11 +202,11 @@ internal fun FullscreenPreview(
         onDispose { controller?.show(WindowInsetsCompat.Type.systemBars()) }
     }
 
-    // 虚拟屏是横的，竖着看只有中间一条；退出时还原用户原本的方向设置
+    // 资源项目按竖屏坐标运行，预览也保持竖屏，避免画面被横向拉伸或加黑边。
     DisposableEffect(activity) {
         val original = activity?.requestedOrientation
-        if (activity?.resources?.configuration?.orientation != Configuration.ORIENTATION_LANDSCAPE) {
-            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        if (activity?.resources?.configuration?.orientation != Configuration.ORIENTATION_PORTRAIT) {
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
         }
         onDispose { if (original != null) activity.requestedOrientation = original }
     }

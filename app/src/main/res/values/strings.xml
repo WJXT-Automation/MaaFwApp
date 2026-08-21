@@ -501,7 +501,7 @@
 
     <!-- 前台模式：主屏分辨率与操作面板 -->
     <string name="foreground_resolution_title">屏幕分辨率</string>
-    <string name="foreground_resolution_hint">前台模式在主屏上直接操作，需要 16:9 的画面比例。改动会影响整个系统，用完记得重置</string>
+    <string name="foreground_resolution_hint">前台模式在主屏上直接操作，需要 16:9 的画面比例（竖屏为 9:16）。改动会影响整个系统，用完记得重置</string>
     <string name="foreground_resolution_apply">修改分辨率</string>
     <string name="foreground_resolution_reset">重置分辨率</string>
     <string name="foreground_resolution_applied">已改为 %1$s</string>

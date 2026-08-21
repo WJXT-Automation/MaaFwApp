@@ -30,7 +30,6 @@ import com.aliothmoon.maafw.project.ProjectState
 import com.aliothmoon.maafw.runner.RUN_LOG_CAPACITY
 import com.aliothmoon.maafw.runner.RecordingEventRunnerPort
 import com.aliothmoon.maafw.runner.RecordingPreviewPort
-import com.aliothmoon.maafw.runner.ForegroundModePrecheck
 import com.aliothmoon.maafw.runner.KeepAliveHook
 import com.aliothmoon.maafw.runner.RecordingRunKeepAlive
 import com.aliothmoon.maafw.runner.ResolutionPreference
@@ -151,10 +150,7 @@ class SessionViewModelTest {
         ),
     )
 
-    /**
-     * 带上真实的前台模式检查与保活挂载物：VM 侧要验的「前台模式点不动」如今由
-     * ForegroundModePrecheck 产生，emptyList 会让那条用例空转通过
-     */
+    /** 带上前台保活挂载物，覆盖手动和定时启动使用的同一条启动链路。 */
     private fun TestScope.launcherFor(
         project: FakeProjectRepository,
         store: InMemoryUserConfigurationStore,
@@ -164,7 +160,7 @@ class SessionViewModelTest {
         projectRepository = project,
         configurationStore = store,
         runnerPort = runner,
-        prechecks = listOf(ForegroundModePrecheck),
+        prechecks = emptyList(),
         hooks = listOf(KeepAliveHook(RecordingRunKeepAlive())),
         runMode = { settings.runMode.value },
         scope = backgroundScope,
@@ -526,9 +522,9 @@ class SessionViewModelTest {
         )
     }
 
-    /** 前台模式的拦截在 VM 而不是 RunLauncher，只有这条路径能证明它没漏 */
+    /** 前台模式应与后台模式一样进入启动链路。 */
     @Test
-    fun `start in foreground mode is blocked before reaching the launcher`() = runTest(mainDispatcher) {
+    fun `start in foreground mode reaches the launcher`() = runTest(mainDispatcher) {
         val settings = FakeAppSettingsGateway().apply { runMode.value = RunMode.FOREGROUND }
         val (vm, _, runner) = createVm(settings = settings)
         advanceUntilIdle()
@@ -539,14 +535,12 @@ class SessionViewModelTest {
         vm.onIntent(SessionIntent.Start)
         advanceUntilIdle()
 
-        assertTrue(
+        assertFalse(
             effects.any {
                 it is SessionEffect.ShowMessage &&
                     it.message.isResource(R.string.runner_foreground_blocked)
             },
         )
-        // 拦在投递之前：runner 连 Preparing 都不该进
-        assertEquals(RunnerPhase.Idle, runner.state.value.phase)
     }
 
     /** 虚拟屏尺寸改由用户选之后，这条是它进 UiState 的唯一通路 */

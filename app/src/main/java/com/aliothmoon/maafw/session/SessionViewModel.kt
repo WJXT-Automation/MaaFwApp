@@ -643,12 +643,7 @@ class SessionViewModel(
         effectChannel.send(SessionEffect.ShowMessage(message))
     }
 
-    /**
-     * 发起本身在 [RunLauncher]（进程级，定时触发共用同一条）；这里只把结局翻成 UI 消息
-     *
-     * 前台模式的拦截已下沉成 [com.aliothmoon.maafw.runner.ForegroundModePrecheck]：
-     * 留在这里只压得住任务页一个入口，定时触发那条路绕得过去
-     */
+    /** 发起本身在 [RunLauncher]（进程级，定时触发共用同一条）。 */
     private suspend fun start() {
         when (val result = runLauncher.launch(RunTrigger.Manual)) {
             // 手动发起不传 requestId，这条到不了

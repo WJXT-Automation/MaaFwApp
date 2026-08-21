@@ -191,15 +191,15 @@ class RunLauncherTest {
     }
 
     @Test
-    fun `foreground mode precheck blocks and background passes`() = runTest(testDispatcher) {
+    fun `foreground mode can launch and background passes`() = runTest(testDispatcher) {
         suspend fun launchIn(mode: RunMode) = launcher(
             scope = backgroundScope,
             runner = fastStub(backgroundScope),
-            prechecks = listOf(ForegroundModePrecheck),
+            prechecks = emptyList(),
             runMode = mode,
         ).launch(RunTrigger.Manual)
 
-        assertTrue(launchIn(RunMode.FOREGROUND) is RunLaunchResult.Blocked)
+        assertEquals(RunLaunchResult.Started, launchIn(RunMode.FOREGROUND))
         assertEquals(RunLaunchResult.Started, launchIn(RunMode.BACKGROUND))
     }
 

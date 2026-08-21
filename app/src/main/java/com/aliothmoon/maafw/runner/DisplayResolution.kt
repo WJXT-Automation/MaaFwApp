@@ -14,12 +14,12 @@ data class DisplayResolution(val width: Int, val height: Int) {
 /**
  * 虚拟屏分辨率偏好（对齐 MaaMeow 的 ResolutionPreference）
  *
- * 用户显式选 720P / 1080P，不再由 PI controller 的 display_* 推导——那三个字段
+ * 用户显式选 720P / 1080P（竖屏），不再由 PI controller 的 display_* 推导——那三个字段
  * 现在解析后无人消费，见 docs/pi-compatibility.md
  */
 enum class ResolutionPreference(val resolution: DisplayResolution) {
-    P720(DisplayResolution(1280, 720)),
-    P1080(DisplayResolution(1920, 1080)),
+    P720(DisplayResolution(720, 1280)),
+    P1080(DisplayResolution(1080, 1920)),
 }
 
 /**
