@@ -188,7 +188,7 @@ class SessionViewModel(
     private val intents = Channel<SessionIntent>(Channel.UNLIMITED)
 
     init {
-        // 解包在前、加载在后；解包没成，reload 只会拿到一句「PI 尚未解包」
+        // 解包在前、加载在后；解包没成不要 reload，半包会被当成已解包
         viewModelScope.launch {
             if (piInstall.ensureInstalled()) projectRepository.reload()
         }
@@ -283,6 +283,7 @@ class SessionViewModel(
             activeConfiguration = session.activeConfiguration,
             taskCatalog = session.taskCatalog,
             globalOptions = session.globalOptions,
+            resourceOptions = session.resourceOptions,
             environment = session.environment,
             sessionDiagnostics = session.diagnostics,
             previewResolution = settings.resolutionPreference.resolution,
@@ -404,6 +405,19 @@ class SessionViewModel(
             is SessionIntent.SetGlobalOption -> guarded {
                 configurationStore.update {
                     it.copy(globalOptionValues = it.globalOptionValues + (intent.optionName to intent.value))
+                }
+            }
+
+            is SessionIntent.SetResourceOption -> guarded {
+                val known = (projectRepository.state.value as? ProjectState.Ready)
+                    ?.definition?.resources?.any { it.name == intent.resourceName } == true
+                if (!known) return@guarded
+                configurationStore.update { config ->
+                    val current = config.resourceOptionValues[intent.resourceName].orEmpty()
+                    config.copy(
+                        resourceOptionValues = config.resourceOptionValues +
+                            (intent.resourceName to (current + (intent.optionName to intent.value))),
+                    )
                 }
             }
 

@@ -1,4 +1,5 @@
 #include <unistd.h>
+#include <atomic>
 #include <cstring>
 #include "bridge_input.h"
 
@@ -13,6 +14,19 @@ static jmethodID g_input_text_method = nullptr;
 static jmethodID g_start_app_method = nullptr;
 static jmethodID g_stop_app_method = nullptr;
 
+/* TouchArgs.contact 是随 MaaFramework v5.12.3 才由 fw 填的合约字段；旧 fw 不写它，
+ * 那 4 字节是调用方栈上的残值，可能落进 [0,16) 变成幻影手指。默认 false：
+ * Kotlin 判完 fw 版本之前，触摸一律按单指 contact 0 注入 */
+static std::atomic_bool g_read_contact{false};
+
+void SetInputContactSupport(bool supported) {
+    g_read_contact.store(supported, std::memory_order_relaxed);
+}
+
+static int TouchContact(const MethodParam &param) {
+    return g_read_contact.load(std::memory_order_relaxed) ? param.args.touch.contact : 0;
+}
+
 /* upcall 落到 DriverClass -> InputControlUtils/ActivityUtils，那边全是对隐藏 API 的反射，
  * 各家 ROM 上抛异常是常态。异常挂在 JNIEnv 上不清掉，下一次 JNI 调用就是未定义行为——
  * 实测表现为下一轮 upcall 开头的 NewStringUTF 里 SIGSEGV。每次 upcall 后必须清。 */
@@ -24,7 +38,8 @@ static int FinishUpcall(JNIEnv *env, jboolean result, const char *context) {
 }
 
 static int
-UpcallInputControl(JNIEnv *env, MethodType method, int x, int y, int keyCode, int displayId) {
+UpcallInputControl(JNIEnv *env, MethodType method, int x, int y, int contact, int keyCode,
+                   int displayId) {
     if (!env || !g_driver_clz) {
         return -1;
     }
@@ -33,17 +48,17 @@ UpcallInputControl(JNIEnv *env, MethodType method, int x, int y, int keyCode, in
         case TOUCH_DOWN:
             return FinishUpcall(env,
                                 env->CallStaticBooleanMethod(g_driver_clz, g_touch_down_method, x,
-                                                             y, displayId),
+                                                             y, contact, displayId),
                                 "DriverClass.touchDown");
         case TOUCH_MOVE:
             return FinishUpcall(env,
                                 env->CallStaticBooleanMethod(g_driver_clz, g_touch_move_method, x,
-                                                             y, displayId),
+                                                             y, contact, displayId),
                                 "DriverClass.touchMove");
         case TOUCH_UP:
             return FinishUpcall(env,
                                 env->CallStaticBooleanMethod(g_driver_clz, g_touch_up_method, x, y,
-                                                             displayId),
+                                                             contact, displayId),
                                 "DriverClass.touchUp");
         case KEY_DOWN:
             return FinishUpcall(env,
@@ -135,9 +150,9 @@ bool InitInputBridge(JavaVM *vm, JNIEnv *env, const char *driverClassName) {
         return false;
     }
 
-    g_touch_down_method = env->GetStaticMethodID(g_driver_clz, "touchDown", "(III)Z");
-    g_touch_move_method = env->GetStaticMethodID(g_driver_clz, "touchMove", "(III)Z");
-    g_touch_up_method = env->GetStaticMethodID(g_driver_clz, "touchUp", "(III)Z");
+    g_touch_down_method = env->GetStaticMethodID(g_driver_clz, "touchDown", "(IIII)Z");
+    g_touch_move_method = env->GetStaticMethodID(g_driver_clz, "touchMove", "(IIII)Z");
+    g_touch_up_method = env->GetStaticMethodID(g_driver_clz, "touchUp", "(IIII)Z");
     g_key_down_method = env->GetStaticMethodID(g_driver_clz, "keyDown", "(II)Z");
     g_key_up_method = env->GetStaticMethodID(g_driver_clz, "keyUp", "(II)Z");
     g_input_text_method = env->GetStaticMethodID(
@@ -172,6 +187,7 @@ void ReleaseInputBridge(JNIEnv *env) {
     }
     g_driver_clz = nullptr;
     g_jvm = nullptr;
+    SetInputContactSupport(false);
 }
 // JNA callback 发力了不得不这样做了
 struct JniThreadDetacher {
@@ -213,18 +229,19 @@ BRIDGE_API int DispatchInputMessage(MethodParam param) {
     switch (param.method) {
         case TOUCH_DOWN:
             return UpcallInputControl(env, TOUCH_DOWN, param.args.touch.p.x, param.args.touch.p.y,
-                                      0, param.display_id);
+                                      TouchContact(param), 0, param.display_id);
         case TOUCH_MOVE:
             return UpcallInputControl(env, TOUCH_MOVE, param.args.touch.p.x, param.args.touch.p.y,
-                                      0, param.display_id);
+                                      TouchContact(param), 0, param.display_id);
         case TOUCH_UP:
-            return UpcallInputControl(env, TOUCH_UP, param.args.touch.p.x, param.args.touch.p.y, 0,
-                                      param.display_id);
+            return UpcallInputControl(env, TOUCH_UP, param.args.touch.p.x, param.args.touch.p.y,
+                                      TouchContact(param), 0, param.display_id);
         case KEY_DOWN:
-            return UpcallInputControl(env, KEY_DOWN, 0, 0, param.args.key.key_code,
+            return UpcallInputControl(env, KEY_DOWN, 0, 0, 0, param.args.key.key_code,
                                       param.display_id);
         case KEY_UP:
-            return UpcallInputControl(env, KEY_UP, 0, 0, param.args.key.key_code, param.display_id);
+            return UpcallInputControl(env, KEY_UP, 0, 0, 0, param.args.key.key_code,
+                                      param.display_id);
         case INPUT:
             return UpcallInputText(env, param.args.input.text, param.display_id);
         case START_GAME:
