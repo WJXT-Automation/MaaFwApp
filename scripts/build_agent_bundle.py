@@ -214,9 +214,9 @@ def requirement_name(spec: str) -> str:
 # ---------------------------------------------------------------- core
 
 
-def fetch_core(abi: str, repo: str, tag: str, work: Path) -> Path:
+def fetch_core(abi: str, repo: str, tag: str, core_python: str, work: Path) -> Path:
     """下载并解包内核，两步都以 .maafw 里已有的产物为准，不重复拉"""
-    asset = f"agent-core-{CORE_PY}-{abi}.tar.gz"
+    asset = f"agent-core-{core_python}-{abi}.tar.gz"
     archive = work / asset
     if not archive.is_file() or archive.stat().st_size == 0:
         url = CORE_URL.format(repo=repo, tag=tag, asset=asset)
@@ -409,6 +409,9 @@ def pip_install(
         "--python-version", ".".join(manifest["python"].split(".")[:2]),
         "--implementation", "cp",
         "--abi", manifest["pyAbiTag"],
+        # Some Android extension wheels use CPython's stable ABI (for example
+        # cp37-abi3) and remain compatible with newer cores such as cp313.
+        "--abi", "abi3",
     ]
     for api in manifest["wheelApis"]:
         command += ["--platform", f"android_{api}_{manifest['wheelAbi']}"]
@@ -568,6 +571,7 @@ def main() -> int:
     parser.add_argument("--core", help="local core directory or tar.gz instead of downloading")
     parser.add_argument("--core-repo", default=CORE_REPO, help=f"default {CORE_REPO}")
     parser.add_argument("--core-tag", default=CORE_TAG, help=f"default {CORE_TAG}")
+    parser.add_argument("--core-python", default=CORE_PY, help=f"core Python version, default {CORE_PY}")
     parser.add_argument("--work", help=f"download and unpack directory, default {WORK_DIR}")
     args = parser.parse_args()
 
@@ -588,7 +592,7 @@ def main() -> int:
             core = (
                 local_core(args.core, abi, staging)
                 if args.core
-                else fetch_core(abi, args.core_repo, args.core_tag, work)
+                else fetch_core(abi, args.core_repo, args.core_tag, args.core_python, work)
             )
             build(core, out, abi, args, work)
     finally:
