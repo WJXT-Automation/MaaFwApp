@@ -14,9 +14,11 @@ import org.koin.dsl.module
 
 val projectModule = module {
     single {
+        val pkg = AssetPiPackage(androidContext())
         PiInstaller(
-            pkg = AssetPiPackage(androidContext()),
+            pkg = pkg,
             versionCode = BuildConfig.VERSION_CODE,
+            contentFingerprint = pkg.fingerprint(),
         )
     }
     single { PiInstallCoordinator(get()) }

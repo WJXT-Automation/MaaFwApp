@@ -45,6 +45,10 @@ class AssetPiPackage(context: Context) : PiPackage {
     } catch (_: FileNotFoundException) {
         null
     }
+
+    fun fingerprint(): String? = runCatching {
+        assets.open(PI_FINGERPRINT_ASSET).bufferedReader().use { it.readText().trim() }
+    }.getOrNull()?.takeIf { it.isNotEmpty() }
 }
 
 /**
@@ -65,7 +69,12 @@ typealias PiUnpackProgress = (done: Int, total: Int, path: String) -> Unit
 class PiInstaller(
     private val pkg: PiPackage,
     private val versionCode: Int,
+    private val contentFingerprint: String? = null,
 ) {
+
+    private val installMarker: String = contentFingerprint
+        ?.let { "$versionCode:$it" }
+        ?: versionCode.toString()
 
     /**
      * 已解包的 PI 根目录，本身不解包
@@ -98,7 +107,7 @@ class PiInstaller(
 
     private fun isCurrentInstall(base: File, target: File): Boolean {
         val marker = File(base, PI_MARKER_NAME)
-        return target.isDirectory && marker.isFile && marker.readText().trim() == versionCode.toString()
+        return target.isDirectory && marker.isFile && marker.readText().trim() == installMarker
     }
 
     private fun install(base: File, onProgress: PiUnpackProgress): File {
@@ -113,7 +122,7 @@ class PiInstaller(
         target.mkdirs()
         unpack(target, onProgress)
         ensureNoMedia(base)
-        marker.writeText(versionCode.toString())
+        marker.writeText(installMarker)
         return target
     }
 
@@ -196,7 +205,7 @@ class PiInstaller(
     }
 
     companion object {
-        /** 提交标记：解包全部成功后才写，内容是出这个包时的 versionCode */
+        /** 提交标记：versionCode 加 PI 内容指纹；旧包没有指纹时仍兼容纯 versionCode。 */
         const val PI_MARKER_NAME = "pi.version"
 
         /** 按内容指纹判过期的旧包留下的标记 */
@@ -212,3 +221,4 @@ class PiInstaller(
 
 /** 构建期 packPiArchive 落在 assets 根的 PI 归档；散装 assets 会被 AAPT 改写 */
 internal const val PI_ARCHIVE_ASSET = "pi.zip"
+internal const val PI_FINGERPRINT_ASSET = "pi.fingerprint"

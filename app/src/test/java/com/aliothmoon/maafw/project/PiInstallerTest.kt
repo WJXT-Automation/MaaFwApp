@@ -43,9 +43,14 @@ class PiInstallerTest {
         "resource/base/pipeline/x.json" to "{}",
     )
 
-    private fun installer(base: File, pkg: PiPackage, versionCode: Int): PiInstaller {
+    private fun installer(
+        base: File,
+        pkg: PiPackage,
+        versionCode: Int,
+        contentFingerprint: String? = null,
+    ): PiInstaller {
         every { AppPaths.ROOT } returns base
-        return PiInstaller(pkg, versionCode)
+        return PiInstaller(pkg, versionCode, contentFingerprint)
     }
 
     @Test
@@ -84,6 +89,19 @@ class PiInstallerTest {
         assertTrue(File(root, "tasks/b.json").isFile)
         assertFalse("旧版本才有的条目不该残留", File(root, "tasks/a.json").exists())
         assertEquals("12", File(base, PiInstaller.PI_MARKER_NAME).readText())
+    }
+
+    @Test
+    fun `versionCode 相同但 PI 指纹变化时整体重解`() {
+        val base = temp.newFolder("external")
+        installer(base, MapPiPackage(files), 11, "old").ensureInstalled()
+
+        val updated = files - "tasks/a.json" + ("tasks/b.json" to "{}")
+        val root = installer(base, MapPiPackage(updated), 11, "new").ensureInstalled()
+
+        assertTrue(File(root, "tasks/b.json").isFile)
+        assertFalse(File(root, "tasks/a.json").exists())
+        assertEquals("11:new", File(base, PiInstaller.PI_MARKER_NAME).readText())
     }
 
     /** 标记是提交点：内容在但标记缺失，说明上次解包没走完 */

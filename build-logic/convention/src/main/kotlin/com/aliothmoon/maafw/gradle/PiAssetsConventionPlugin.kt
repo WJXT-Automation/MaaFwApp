@@ -8,6 +8,7 @@ import org.gradle.api.tasks.Sync
 import org.gradle.api.tasks.bundling.Zip
 import org.gradle.kotlin.dsl.configure
 import org.gradle.kotlin.dsl.register
+import java.security.MessageDigest
 
 /**
  * The chain that syncs the external PI project into a single archive; apply after
@@ -60,10 +61,36 @@ class PiAssetsConventionPlugin : Plugin<Project> {
                 destinationDirectory.set(packedDir)
                 archiveFileName.set("pi.zip")
                 includeEmptyDirs = false
+                isPreserveFileTimestamps = false
+                isReproducibleFileOrder = true
+            }
+
+            val writePiFingerprint = tasks.register("writePiFingerprint") {
+                group = "build"
+                description = "Write the SHA-256 fingerprint for assets/pi.zip"
+                dependsOn(packPiArchive)
+                val archive = packPiArchive.flatMap { it.archiveFile }
+                val fingerprint = packedDir.map { it.file("pi.fingerprint") }
+                inputs.file(archive)
+                outputs.file(fingerprint)
+                doLast {
+                    val digest = MessageDigest.getInstance("SHA-256")
+                    archive.get().asFile.inputStream().buffered().use { input ->
+                        val buffer = ByteArray(128 * 1024)
+                        while (true) {
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            digest.update(buffer, 0, count)
+                        }
+                    }
+                    fingerprint.get().asFile.writeText(
+                        digest.digest().joinToString("") { "%02x".format(it) }
+                    )
+                }
             }
 
             tasks.named("preBuild") {
-                dependsOn(packPiArchive)
+                dependsOn(writePiFingerprint)
             }
 
             packedDir.get().asFile.mkdirs()
