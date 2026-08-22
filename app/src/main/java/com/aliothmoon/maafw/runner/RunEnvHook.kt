@@ -64,6 +64,10 @@ interface RunEnvHook {
     /** [EngageResult.Failed] 是否中止整轮。解锁失败还硬跑 = 对着锁屏识别到超时 */
     val gating: Boolean
 
+    /** 单个挂载项的准备上限；主动等待的挂载项应覆盖这个值并留出调度余量。 */
+    val engageTimeoutMillis: Long
+        get() = 30_000L
+
     suspend fun engage(ctx: RunContext): EngageResult
 }
 

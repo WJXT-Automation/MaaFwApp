@@ -213,6 +213,7 @@ object CountdownHook : RunEnvHook {
     override val anchor: Anchor = Anchor.BeforeDispatch
     override val order: Int = HookOrder.COUNTDOWN
     override val gating: Boolean = true
+    override val engageTimeoutMillis: Long = 35_000L
 
     override suspend fun engage(ctx: RunContext): EngageResult {
         if (ctx.trigger !is RunTrigger.Schedule) return EngageResult.Skipped()
