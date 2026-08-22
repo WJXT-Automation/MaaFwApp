@@ -242,6 +242,19 @@ class RunLauncherTest {
         assertTrue((result as RunLaunchResult.Blocked).reason.isResource(R.string.msg_no_executable_tasks))
     }
 
+    @Test
+    fun `scheduled countdown completes before hook timeout`() = runTest(testDispatcher) {
+        val launcher = launcher(
+            scope = backgroundScope,
+            runner = fastStub(backgroundScope),
+            hooks = listOf(CountdownHook),
+        )
+
+        val result = launcher.launch(RunTrigger.Schedule("s1"))
+
+        assertEquals(RunLaunchResult.Started, result)
+    }
+
     /** 检查忘了消费自己的 token 就会无限弹框；守卫把它挡成一次明确失败 */
     @Test
     fun `precheck that ignores its own token is blocked instead of looping`() = runTest(testDispatcher) {
