@@ -14,6 +14,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.PowerSettingsNew
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.DatePicker
@@ -40,6 +41,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
@@ -53,9 +55,10 @@ import com.aliothmoon.maafw.schedule.validationErrors
 import com.aliothmoon.maafw.schedule.ScheduleType
 import com.aliothmoon.maafw.schedule.ScheduleViewModel
 import com.aliothmoon.maafw.theme.MaaDesignTokens
+import com.aliothmoon.maafw.theme.OpaqueTheme
 import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
+import com.aliothmoon.maafw.ui.components.MaaPromptDialog
 import com.aliothmoon.maafw.ui.components.MaaSingleChoiceFlow
-import com.aliothmoon.maafw.ui.components.MaaSwitch
 import com.aliothmoon.maafw.ui.components.ITextField
 import com.aliothmoon.maafw.ui.components.ITextFieldWithFocus
 import com.aliothmoon.maafw.ui.components.MaaTimePickerDialog
@@ -78,6 +81,8 @@ import org.koin.androidx.compose.koinViewModel
 fun ScheduleEditScreen(
     strategyId: String?,
     onBack: () -> Unit,
+    /** 本页的 VM 跟着返回栈走，存完就没了；保存后的引导要交给定时 tab 那个实例 */
+    onSaved: (ScheduleStrategy) -> Unit = {},
     viewModel: ScheduleViewModel = koinViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -107,6 +112,7 @@ fun ScheduleEditScreen(
         mutableStateOf(initial.intervalHours?.takeIf { it > 0 }?.toString().orEmpty())
     }
     var pickingTimeIndex by remember { mutableStateOf<Int?>(null) }
+    var confirmScreenPowerOff by remember { mutableStateOf(false) }
     var pickingStartDate by remember { mutableStateOf(false) }
     var pickingStartTime by remember { mutableStateOf(false) }
 
@@ -148,7 +154,9 @@ fun ScheduleEditScreen(
                     }
                     TextButton(
                         onClick = {
-                            viewModel.onIntent(ScheduleIntent.Save(draft.normalized()))
+                            val saved = draft.normalized()
+                            viewModel.onIntent(ScheduleIntent.Save(saved))
+                            onSaved(saved)
                             onBack()
                         },
                         enabled = errors.isEmpty(),
@@ -265,32 +273,31 @@ fun ScheduleEditScreen(
             // 排在最后：这一组是「跑起来之后怎么收场」，改的频率远低于上面的时间与配置。
             // 整组是逐条规则的，不是全局设置——对齐 MaaMeow 的归属
             ScheduleSection(stringResource(R.string.schedule_edit_advanced)) {
-                ScheduleToggleRow(
-                    label = stringResource(R.string.schedule_edit_force_start),
-                    tip = stringResource(R.string.schedule_edit_force_start_tip),
-                    checked = draft.forceStart,
-                    onCheckedChange = { draft = draft.copy(forceStart = it) },
-                )
-                ScheduleToggleRow(
-                    label = stringResource(R.string.schedule_edit_auto_sleep),
-                    checked = draft.autoSleepAfterTask,
-                    onCheckedChange = { draft = draft.copy(autoSleepAfterTask = it) },
-                )
-                if (draft.autoSleepAfterTask) {
-                    ScheduleToggleRow(
-                        label = stringResource(R.string.schedule_edit_skip_sleep_if_awake),
-                        checked = draft.skipAutoSleepIfAwake,
-                        onCheckedChange = { draft = draft.copy(skipAutoSleepIfAwake = it) },
-                    )
-                }
-                ScheduleToggleRow(
-                    label = stringResource(R.string.schedule_edit_close_app),
-                    tip = stringResource(R.string.schedule_edit_close_app_tip),
-                    checked = draft.closeAppAfterTask,
-                    onCheckedChange = { draft = draft.copy(closeAppAfterTask = it) },
+                ScheduleAdvancedOptions(
+                    draft = draft,
+                    runMode = state.runMode,
+                    globalCloseAppAfterTask = state.globalCloseAppAfterTask,
+                    onDraftChange = { draft = it },
+                    onRequestScreenPowerOff = { confirmScreenPowerOff = true },
                 )
             }
         }
+    }
+
+    if (confirmScreenPowerOff) {
+        MaaPromptDialog(
+            title = stringResource(R.string.schedule_edit_hardware_screen_off_confirm_title),
+            message = stringResource(R.string.schedule_edit_hardware_screen_off_confirm_message),
+            icon = Icons.Outlined.PowerSettingsNew,
+            confirmText = stringResource(R.string.dialog_confirm),
+            onConfirm = {
+                confirmScreenPowerOff = false
+                draft = draft.copy(hardwareScreenOff = true)
+            },
+            dismissText = stringResource(R.string.dialog_cancel),
+            onDismissRequest = { confirmScreenPowerOff = false },
+            dismissOnOutsideClick = true,
+        )
     }
 
     pickingTimeIndex?.let { index ->
@@ -334,32 +341,6 @@ fun ScheduleEditScreen(
 }
 
 /** 小节标题 + 内容；替掉 MaaCard 的描边卡，对齐 MaaMeow 的 SectionHeader（轻、不占高） */
-@Composable
-private fun ScheduleToggleRow(
-    label: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-    tip: String? = null,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(text = label, style = MaterialTheme.typography.bodyMedium)
-            tip?.let {
-                Text(
-                    text = it,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-        MaaSwitch(checked = checked, onCheckedChange = onCheckedChange)
-    }
-}
-
 @Composable
 private fun ScheduleSection(title: String, content: @Composable () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm)) {
@@ -530,7 +511,11 @@ private fun IntervalSection(
         val totalMinutes = (draft.intervalDays ?: 0) * 24 * 60 + (draft.intervalHours ?: 0) * 60
         if (totalMinutes > 0) {
             Text(
-                text = stringResource(R.string.schedule_edit_total_hours, totalMinutes / 60),
+                text = pluralStringResource(
+                    R.plurals.schedule_edit_total_hours,
+                    totalMinutes / 60,
+                    totalMinutes / 60,
+                ),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -553,21 +538,23 @@ private fun StartDateDialog(
     onDismiss: () -> Unit,
 ) {
     val state = rememberDatePickerState(initialSelectedDateMillis = initialMs)
-    DatePickerDialog(
-        onDismissRequest = onDismiss,
-        confirmButton = {
-            TextButton(
-                onClick = { state.selectedDateMillis?.let(onConfirm) ?: onDismiss() },
-            ) {
-                Text(stringResource(R.string.dialog_confirm))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.dialog_cancel)) }
-        },
-    ) {
-        DatePicker(state = state)
-    }
+OpaqueTheme {
+        DatePickerDialog(
+            onDismissRequest = onDismiss,
+            confirmButton = {
+                TextButton(
+                    onClick = { state.selectedDateMillis?.let(onConfirm) ?: onDismiss() },
+                ) {
+                    Text(stringResource(R.string.dialog_confirm))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismiss) { Text(stringResource(R.string.dialog_cancel)) }
+            },
+        ) {
+            DatePicker(state = state)
+        }
+}
 }
 
 /** 保存前收口：名称留空给个占位、时刻去重排序，间隔模式清掉固定时刻的残留字段（反之亦然） */

@@ -1,5 +1,4 @@
 #include <unistd.h>
-#include <atomic>
 #include <cstring>
 #include "bridge_input.h"
 
@@ -10,22 +9,12 @@ static jmethodID g_touch_move_method = nullptr;
 static jmethodID g_touch_up_method = nullptr;
 static jmethodID g_key_down_method = nullptr;
 static jmethodID g_key_up_method = nullptr;
-static jmethodID g_input_text_method = nullptr;
 static jmethodID g_start_app_method = nullptr;
 static jmethodID g_stop_app_method = nullptr;
+static jmethodID g_input_text_method = nullptr;
 
-/* TouchArgs.contact 是随 MaaFramework v5.12.3 才由 fw 填的合约字段；旧 fw 不写它，
- * 那 4 字节是调用方栈上的残值，可能落进 [0,16) 变成幻影手指。默认 false：
- * Kotlin 判完 fw 版本之前，触摸一律按单指 contact 0 注入 */
-static std::atomic_bool g_read_contact{false};
-
-void SetInputContactSupport(bool supported) {
-    g_read_contact.store(supported, std::memory_order_relaxed);
-}
-
-static int TouchContact(const MethodParam &param) {
-    return g_read_contact.load(std::memory_order_relaxed) ? param.args.touch.contact : 0;
-}
+/* 超出的直接拒：binder 事务缓冲一共才 1MB，文本还要再过一次跨进程调用 */
+static constexpr size_t kMaxInputTextBytes = 16 * 1024;
 
 /* upcall 落到 DriverClass -> InputControlUtils/ActivityUtils，那边全是对隐藏 API 的反射，
  * 各家 ROM 上抛异常是常态。异常挂在 JNIEnv 上不清掉，下一次 JNI 调用就是未定义行为——
@@ -97,38 +86,54 @@ static int UpcallStartApp(JNIEnv *env, const char *packageName, int displayId, b
     return ret;
 }
 
-static int UpcallStopApp(JNIEnv *env, const char *packageName) {
+static int UpcallStopApp(JNIEnv *env, const char *packageName, int displayId) {
     if (!env || !packageName || !g_driver_clz || !g_stop_app_method) {
         LOGE("UpcallStopApp: not ready env=%p pkg=%p clz=%p mid=%p",
-             (void *) env, (void *) packageName, (void *) g_driver_clz,
-             (void *) g_stop_app_method);
+             (void *) env, (void *) packageName, (void *) g_driver_clz, (void *) g_stop_app_method);
         return -1;
     }
 
-    LOGI("UpcallStopApp: len=%zu", strnlen(packageName, 4096));
+    LOGI("UpcallStopApp: env=%p len=%zu display=%d",
+         (void *) env, strnlen(packageName, 4096), displayId);
+
     jstring jPackageName = env->NewStringUTF(packageName);
-    if (!jPackageName || CheckJNIException(env, "NewStringUTF(stopApp)")) {
+    if (!jPackageName || CheckJNIException(env, "NewStringUTF(packageName)")) {
         return -1;
     }
-    jboolean result = env->CallStaticBooleanMethod(
-            g_driver_clz, g_stop_app_method, jPackageName);
+    jboolean result = env->CallStaticBooleanMethod(g_driver_clz, g_stop_app_method, jPackageName,
+                                                   displayId);
     int ret = FinishUpcall(env, result, "DriverClass.stopApp");
     env->DeleteLocalRef(jPackageName);
     return ret;
 }
 
+/* 按字节交给 Java 解码：NewStringUTF 只收 Modified UTF-8，emoji 这类 4 字节字符在 CheckJNI 下直接 abort */
 static int UpcallInputText(JNIEnv *env, const char *text, int displayId) {
     if (!env || !text || !g_driver_clz || !g_input_text_method) {
+        LOGE("UpcallInputText: not ready env=%p text=%p clz=%p mid=%p",
+             (void *) env, (void *) text, (void *) g_driver_clz, (void *) g_input_text_method);
         return -1;
     }
-    jstring jText = env->NewStringUTF(text);
-    if (!jText || CheckJNIException(env, "NewStringUTF(inputText)")) {
+    size_t len = strnlen(text, kMaxInputTextBytes + 1);
+    if (len > kMaxInputTextBytes) {
+        LOGE("UpcallInputText: text longer than %zu bytes, rejected", kMaxInputTextBytes);
         return -1;
     }
-    jboolean result = env->CallStaticBooleanMethod(
-            g_driver_clz, g_input_text_method, jText, displayId);
+    // 文本可能是密码，日志只记长度
+    LOGI("UpcallInputText: bytes=%zu display=%d", len, displayId);
+
+    jbyteArray bytes = env->NewByteArray(static_cast<jsize>(len));
+    if (!bytes || CheckJNIException(env, "NewByteArray(text)")) {
+        return -1;
+    }
+    env->SetByteArrayRegion(bytes, 0, static_cast<jsize>(len), reinterpret_cast<const jbyte *>(text));
+    if (CheckJNIException(env, "SetByteArrayRegion(text)")) {
+        env->DeleteLocalRef(bytes);
+        return -1;
+    }
+    jboolean result = env->CallStaticBooleanMethod(g_driver_clz, g_input_text_method, bytes, displayId);
     int ret = FinishUpcall(env, result, "DriverClass.inputText");
-    env->DeleteLocalRef(jText);
+    env->DeleteLocalRef(bytes);
     return ret;
 }
 
@@ -155,16 +160,14 @@ bool InitInputBridge(JavaVM *vm, JNIEnv *env, const char *driverClassName) {
     g_touch_up_method = env->GetStaticMethodID(g_driver_clz, "touchUp", "(IIII)Z");
     g_key_down_method = env->GetStaticMethodID(g_driver_clz, "keyDown", "(II)Z");
     g_key_up_method = env->GetStaticMethodID(g_driver_clz, "keyUp", "(II)Z");
-    g_input_text_method = env->GetStaticMethodID(
-            g_driver_clz, "inputText", "(Ljava/lang/String;I)Z");
     g_start_app_method = env->GetStaticMethodID(g_driver_clz, "startApp", "(Ljava/lang/String;IZ)Z");
-    g_stop_app_method = env->GetStaticMethodID(
-            g_driver_clz, "stopApp", "(Ljava/lang/String;)Z");
+    g_stop_app_method = env->GetStaticMethodID(g_driver_clz, "stopApp", "(Ljava/lang/String;I)Z");
+    g_input_text_method = env->GetStaticMethodID(g_driver_clz, "inputText", "([BI)Z");
 
     if (CheckJNIException(env, "GetStaticMethodID(DriverClass)") ||
         !g_touch_down_method || !g_touch_move_method || !g_touch_up_method ||
-        !g_key_down_method || !g_key_up_method || !g_input_text_method || !g_start_app_method ||
-        !g_stop_app_method) {
+        !g_key_down_method || !g_key_up_method || !g_start_app_method || !g_stop_app_method ||
+        !g_input_text_method) {
         ReleaseInputBridge(env);
         return false;
     }
@@ -178,16 +181,15 @@ void ReleaseInputBridge(JNIEnv *env) {
     g_touch_up_method = nullptr;
     g_key_down_method = nullptr;
     g_key_up_method = nullptr;
-    g_input_text_method = nullptr;
     g_start_app_method = nullptr;
     g_stop_app_method = nullptr;
+    g_input_text_method = nullptr;
 
     if (g_driver_clz && env) {
         env->DeleteGlobalRef(g_driver_clz);
     }
     g_driver_clz = nullptr;
     g_jvm = nullptr;
-    SetInputContactSupport(false);
 }
 // JNA callback 发力了不得不这样做了
 struct JniThreadDetacher {
@@ -227,30 +229,31 @@ BRIDGE_API int DispatchInputMessage(MethodParam param) {
     }
 
     switch (param.method) {
+        // contact 是 fw v5.13.0-beta.3（#1447）起才进 TouchArgs 的字段；更旧的 fw 值初始化整个 MethodParam，这里恒为 0，退化成单指
         case TOUCH_DOWN:
             return UpcallInputControl(env, TOUCH_DOWN, param.args.touch.p.x, param.args.touch.p.y,
-                                      TouchContact(param), 0, param.display_id);
+                                      param.args.touch.contact, 0, param.display_id);
         case TOUCH_MOVE:
             return UpcallInputControl(env, TOUCH_MOVE, param.args.touch.p.x, param.args.touch.p.y,
-                                      TouchContact(param), 0, param.display_id);
+                                      param.args.touch.contact, 0, param.display_id);
         case TOUCH_UP:
             return UpcallInputControl(env, TOUCH_UP, param.args.touch.p.x, param.args.touch.p.y,
-                                      TouchContact(param), 0, param.display_id);
+                                      param.args.touch.contact, 0, param.display_id);
         case KEY_DOWN:
             return UpcallInputControl(env, KEY_DOWN, 0, 0, 0, param.args.key.key_code,
                                       param.display_id);
         case KEY_UP:
             return UpcallInputControl(env, KEY_UP, 0, 0, 0, param.args.key.key_code,
                                       param.display_id);
-        case INPUT:
-            return UpcallInputText(env, param.args.input.text, param.display_id);
         case START_GAME:
             return UpcallStartApp(env, param.args.start_game.package_name, param.display_id,
                                   param.args.start_game.force_stop != 0);
         case STOP_GAME:
-            return UpcallStopApp(env, param.args.stop_game.package_name);
+            return UpcallStopApp(env, param.args.stop_game.client_type, param.display_id);
+        case INPUT:
+            return UpcallInputText(env, param.args.input.text, param.display_id);
         default:
-            LOGE("DispatchInputMessage: unsupported method=%d", param.method);
+            LOGE("DispatchInputMessage: unknown method=%d", param.method);
             return -1;
     }
 }

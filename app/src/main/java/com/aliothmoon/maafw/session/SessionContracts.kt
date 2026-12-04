@@ -4,7 +4,9 @@ import android.view.Surface
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.domain.Diagnostic
 import com.aliothmoon.maafw.domain.OptionEditorState
+import com.aliothmoon.maafw.domain.OptionSectionState
 import com.aliothmoon.maafw.domain.OptionValue
+import com.aliothmoon.maafw.domain.ResolvedConfigurationTemplate
 import com.aliothmoon.maafw.domain.ResolvedEnvironment
 import com.aliothmoon.maafw.domain.ResolvedRunConfiguration
 import com.aliothmoon.maafw.domain.RemoteBackend
@@ -25,8 +27,10 @@ import com.aliothmoon.maafw.privileged.SystemPermission
 import com.aliothmoon.maafw.privileged.SystemPermissionState
 import com.aliothmoon.maafw.project.PiInstallState
 import com.aliothmoon.maafw.project.ProjectState
+import com.aliothmoon.maafw.runner.ConfirmToken
 import com.aliothmoon.maafw.runner.DisplayResolution
-import com.aliothmoon.maafw.runner.ResolutionPreference
+import com.aliothmoon.maafw.runner.ResolutionPreset
+import com.aliothmoon.maafw.runner.ResolutionPresets
 import com.aliothmoon.maafw.runner.RunnerPhase
 import com.aliothmoon.maafw.runner.RunnerState
 import com.aliothmoon.maafw.runner.isBusy
@@ -41,32 +45,35 @@ data class SessionUiState(
     val taskCatalog: List<TaskCatalogGroup> = emptyList(),
     /** 空 = PI 没声明 global_option，设置页据此决定要不要出这张卡 */
     val globalOptions: List<OptionEditorState> = emptyList(),
+    /** PI `setting[]` 分区；与 [globalOptions] 是同一批选项，没被任何分区收录的留给「任务设置」卡 */
+    val settingSections: List<OptionSectionState> = emptyList(),
     /** 空 = 当前 resource 没有 option[]，设置页不出「资源设置」 */
     val resourceOptions: List<OptionEditorState> = emptyList(),
+    /** 空 = 当前 controller 没有 option[]，设置页不出「控制器设置」 */
+    val controllerOptions: List<OptionEditorState> = emptyList(),
+    /** Android 上支持的 PI preset 投影（含当前 controller 适用性）；非 Adb 专属预设已过滤 */
+    val templates: List<ResolvedConfigurationTemplate> = emptyList(),
     val projectMetadata: ProjectMetadata = ProjectMetadata(),
     /** PI 声明了 telemetry；没声明时设置页不出这一行 */
     val telemetryDeclared: Boolean = false,
-    /** PI 版本是开发态：设置页不展示开关；上报仍由 TelemetryController 拦截 */
-    val telemetryLockedByVersion: Boolean = false,
-    val telemetryEnabled: Boolean = false,
-    /** 非 null = 这份 welcome 还没给用户看过 */
-    val welcomePrompt: String? = null,
+    val telemetryEnabled: Boolean = true,
+    /** 非空 = 这份 welcome 还没给用户看过 */
+    val welcomePrompt: List<String> = emptyList(),
     val environment: ResolvedEnvironment? = null,
     val sessionDiagnostics: List<Diagnostic> = emptyList(),
     val runner: RunnerState = RunnerState(),
     val themeMode: ThemeMode = ThemeMode.System,
     val themeStyle: ThemeStyle = ThemeStyle.DEFAULT,
     val debugMode: Boolean = false,
+    /** 节点出错时存现场图；默认开，对应 MaaGlobalOption_SaveOnError */
+    val saveOnError: Boolean = true,
     val runMode: RunMode = RunMode.BACKGROUND,
     val overlayControlMode: OverlayControlMode = OverlayControlMode.FLOAT_BALL,
     val screenSaverEnabled: Boolean = false,
     /** 全局的跑完关目标应用；与 ScheduleStrategy 上的同名选项并存，本项优先 */
     val closeAppAfterTask: Boolean = false,
     val touchPreviewEnabled: Boolean = true,
-    /** 定时任务的亮屏解锁；逐条规则的收尾选项在 ScheduleStrategy 上，不在这 */
-    val wakeUnlockEnabled: Boolean = false,
-    val wakeCredential: String = "",
-    val resolutionPreference: ResolutionPreference = ResolutionPreference.P720,
+    val resolutionPreset: ResolutionPreset = ResolutionPresets.default,
     /**
      * 预览画面的尺寸：后台模式是虚拟屏尺寸（PI controller 的 display_* 推导），
      * 前台模式即设备屏幕尺寸。项目未就绪时为 null
@@ -157,6 +164,9 @@ data class ServiceStatus(
 
 enum class PreviewTouchAction { Down, Move, Up }
 
+/** 手动开始的入口；定时触发不经 Intent，不在这里 */
+enum class TaskSurface { InApp, Overlay }
+
 sealed interface SessionIntent {
     data class CreateConfiguration(val name: String) : SessionIntent
 
@@ -229,16 +239,26 @@ sealed interface SessionIntent {
         val value: OptionValue,
     ) : SessionIntent
 
+    /** 同上，按 controller name 分桶 */
+    data class SetControllerOption(
+        val controllerName: String,
+        val optionName: String,
+        val value: OptionValue,
+    ) : SessionIntent
+
     data class SelectResource(val resourceName: String) : SessionIntent
+    data class SelectController(val controllerName: String) : SessionIntent
     data class SetThemeMode(val mode: ThemeMode) : SessionIntent
     data class SetThemeStyle(val style: ThemeStyle) : SessionIntent
 
     /**
      * null = 跟随系统；事实来源 AppLocales
-     * 落地：Activity 重建 → AppRoot 检测 locale → ReloadProject
+     * 落地：Activity 重建 → AppRoot 检测 locale → [LocaleChanged]
      */
     data class SetLanguage(val localeTag: String?) : SessionIntent
     data class SetDebugMode(val enabled: Boolean) : SessionIntent
+
+    data class SetSaveOnError(val enabled: Boolean) : SessionIntent
 
     /** 主屏 / 后台虚拟屏；运行中不允许改，下一轮才生效 */
     data class SetRunMode(val mode: RunMode) : SessionIntent
@@ -256,22 +276,21 @@ sealed interface SessionIntent {
 
     data class SetTelemetryEnabled(val enabled: Boolean) : SessionIntent
 
-    /** 立刻关掉目标应用：停虚拟屏，屏上的应用跟着一起没 */
+    /** 关掉目标应用：先强停它再停虚拟屏；运行中先要用户点头（[SessionEffect.ConfirmCloseTargetApp]） */
     data object CloseTargetApp : SessionIntent
 
-    data class SetWakeUnlockEnabled(val enabled: Boolean) : SessionIntent
+    /** 运行中点过头的那次，不再问 */
+    data object CloseTargetAppConfirmed : SessionIntent
 
-    /** 非数字会被落盘那一层滤掉：注入按键只打得出 0-9 */
-    data class SetWakeCredential(val credential: String) : SessionIntent
 
 
     /** 虚拟屏分辨率偏好：720P / 1080P */
-    data class SetResolutionPreference(val preference: ResolutionPreference) : SessionIntent
+    data class SetResolutionPreset(val preset: ResolutionPreset) : SessionIntent
 
     /**
      * 开启前台模式的控制层
      *
-     * 先过一道校验（特权后端 + 主屏比例），过了也**暂时只给提示**——面板本身还没实现
+     * 先过一道校验（特权后端 + 主屏比例），过了发 [SessionEffect.ShowOverlay]
      */
     data object ShowOverlay : SessionIntent
 
@@ -283,14 +302,36 @@ sealed interface SessionIntent {
 
     /** 不等运行开始，立刻盖上屏保；同样要 Application 上下文 */
     data object ShowScreenSaver : SessionIntent
+
+    /** 存一张虚拟屏当前画面到 log/manual/，随日志导出带走 */
+    data object CaptureVirtualDisplay : SessionIntent
+
     data object ReloadProject : SessionIntent
+
+    /**
+     * Activity 重建后发现语言变了，要按新语言重载 PI；与手点的 [ReloadProject] 分开
+     *
+     * 运行中系统语言被改、或 13+ 在系统设置改应用语言也会到这：那时只记一笔、不弹锁定提示，一轮结束再重载
+     */
+    data object LocaleChanged : SessionIntent
 
     data object DismissWelcome : SessionIntent
 
     /** 无条件重解 PI 再重载；失败弹窗的重试与设置页的手动重来是同一个动作 */
     data object ReinstallPi : SessionIntent
 
-    data object Start : SessionIntent
+    /**
+     * 发起一轮执行
+     *
+     * [surface] 区分入口：应用内前台仍拦，悬浮窗放行。定时不走这条 Intent。
+     * [acknowledged] 是用户在 [SessionEffect.ConfirmStart] 上点过头的项，原样带回来重发。
+     * [startFromInstanceId] 是「从此处运行」的起点，只影响这一轮
+     */
+    data class Start(
+        val surface: TaskSurface = TaskSurface.InApp,
+        val acknowledged: Set<ConfirmToken> = emptySet(),
+        val startFromInstanceId: String? = null,
+    ) : SessionIntent
     data object Stop : SessionIntent
 
     /**
@@ -304,7 +345,12 @@ sealed interface SessionIntent {
      * 用户在全屏预览上的手动操作；坐标由 UI 换算到虚拟屏坐标系后传入
      * 高频（一次滑动几十条），走 oneway，不产生 Effect 也不改 UiState
      */
-    data class PreviewTouch(val x: Int, val y: Int, val action: PreviewTouchAction) : SessionIntent
+    data class PreviewTouch(
+        val x: Int,
+        val y: Int,
+        val action: PreviewTouchAction,
+        val contact: Int,
+    ) : SessionIntent
 
     /** 向当前后端发起授权；不走 guarded，运行中也允许（授权不改配置） */
     data object RequestRemoteAccess : SessionIntent
@@ -336,17 +382,32 @@ sealed interface SessionEffect {
     data class ShowMessage(val message: UiText) : SessionEffect
     data class ShowDiagnostics(val diagnostics: List<Diagnostic>) : SessionEffect
 
+    /**
+     * 开跑前要用户点头；同意就带着 [acknowledged] 重发 [SessionIntent.Start]
+     *
+     * [acknowledged] 已含本次这项：几项都要问时逐个弹，前面点过的跟着累积，VM 不必记
+     */
+    data class ConfirmStart(
+        val prompt: UiText,
+        val acknowledged: Set<ConfirmToken>,
+        /** 点头后原样带回 [SessionIntent.Start]，否则从此处运行的那一轮重发成整份 */
+        val startFromInstanceId: String? = null,
+    ) : SessionEffect
+
+    /** 手动发起被受理：从 [surface] 那一侧切到日志，人就在跟前；定时触发不切 */
+    data class ShowRunLog(val surface: TaskSurface) : SessionEffect
+
+    /** 运行中点了「关闭目标应用」：拆屏会让正在跑的这一轮中断，同意就发 [SessionIntent.CloseTargetAppConfirmed] */
+    data object ConfirmCloseTargetApp : SessionEffect
+
     /** 拉起外部 Activity 需要 Context，由 Route 层执行 */
     data object InstallShizuku : SessionEffect
     data object OpenShizuku : SessionEffect
     data class RequestSystemPermission(val permission: SystemPermission) : SessionEffect
 
     /**
-     * 控制层的落点，暂时**没有发出者**
-     *
-     * 前台模式的操作面板还没实现，[SessionIntent.ShowOverlay] 校验通过后只给一句提示。
-     * 管线（Effect → AppRoot → OverlayController.show）保持接通，实现好之后把
-     * `SessionViewModel` 里那句提示换回发这条即可
+     * 控制层的落点：挂前台操作面板（悬浮球/音量键由 overlayControlMode 决定），
+     * 由 Route 层调 `OverlayController.show`
      */
     data object ShowOverlay : SessionEffect
     data object ShowScreenSaver : SessionEffect

@@ -18,7 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.input.VisualTransformation
 import com.aliothmoon.maafw.theme.MaaTheme
 import com.aliothmoon.maafw.ui.LocalFloatingWindowContext
 import com.aliothmoon.maafw.ui.rememberInputFocusManager
@@ -54,6 +54,11 @@ private fun rememberBufferedTextState(
 
     return localValue to onValueChange
 }
+
+// 多行也限高，LazyColumn 里高度无约束
+internal const val MULTI_LINE_MAX_LINES = 8
+
+private fun maxLinesOf(singleLine: Boolean): Int = if (singleLine) 1 else MULTI_LINE_MAX_LINES
 
 private fun KeyboardOptions.withDoneIfSingleLine(singleLine: Boolean): KeyboardOptions =
     if (singleLine && imeAction == ImeAction.Default) {
@@ -111,6 +116,7 @@ fun ITextField(
             label = label?.let { { Text(it) } },
             placeholder = { Text(placeholder) },
             singleLine = singleLine,
+            maxLines = maxLinesOf(singleLine),
             enabled = enabled,
             shape = shape,
             supportingText = supportingText,
@@ -146,6 +152,8 @@ fun ITextFieldWithFocus(
     inputFilter: ((String) -> Boolean)? = null,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     inputType: Int? = null,
+    visualTransformation: VisualTransformation = VisualTransformation.None,
+    trailingIcon: @Composable (() -> Unit)? = null,
 ) {
     val isInFloatingWindow = LocalFloatingWindowContext.current
     val inputFocusManager = rememberInputFocusManager()
@@ -191,8 +199,11 @@ fun ITextFieldWithFocus(
             label = label?.let { { Text(it) } },
             placeholder = { Text(placeholder) },
             singleLine = singleLine,
+            maxLines = maxLinesOf(singleLine),
             enabled = enabled,
             supportingText = supportingText,
+            visualTransformation = visualTransformation,
+            trailingIcon = trailingIcon,
             keyboardOptions = resolvedOptions,
             keyboardActions = if (singleLine) {
                 KeyboardActions(onDone = { handleImeDone() })

@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import com.aliothmoon.maafw.theme.MaaDesignTokens
 import com.aliothmoon.maafw.theme.MaaIcons
 import com.aliothmoon.maafw.theme.MaaTheme
+import com.aliothmoon.maafw.theme.OpaqueTheme
 import com.aliothmoon.maafw.ui.components.MaaEmptyState
 import com.aliothmoon.maafw.ui.components.MaaOutlinedButton
 import com.aliothmoon.maafw.ui.components.MaaSelectableCard
@@ -151,9 +152,7 @@ internal fun TaskList(
                         onIntent(SessionIntent.DuplicateTask(active.id, task.instanceId, copyName))
                     },
                     onRename = { renamingTask = task },
-                    onClick = {
-                        if (task.hasOptions) onEditTask(task.instanceId)
-                    },
+                    onClick = { onEditTask(task.instanceId) },
                     modifier = Modifier.animateItem(),
                 )
             }
@@ -163,29 +162,31 @@ internal fun TaskList(
         var name by remember(task.instanceId) {
             mutableStateOf(TextFieldValue(task.label, TextRange(0, task.label.length)))
         }
-        AlertDialog(
-            onDismissRequest = { renamingTask = null },
-            title = { Text(stringResource(R.string.tasks_rename_dialog_title)) },
-            text = {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    singleLine = true,
-                    label = { Text(stringResource(R.string.tasks_rename_label)) },
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    onIntent(SessionIntent.RenameTask(active.id, task.instanceId, name.text.trim()))
-                    renamingTask = null
-                }) { Text(stringResource(R.string.common_save)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { renamingTask = null }) {
-                    Text(stringResource(R.string.dialog_cancel))
-                }
-            },
-        )
+    OpaqueTheme {
+            AlertDialog(
+                onDismissRequest = { renamingTask = null },
+                title = { Text(stringResource(R.string.tasks_rename_dialog_title)) },
+                text = {
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        singleLine = true,
+                        label = { Text(stringResource(R.string.tasks_rename_label)) },
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        onIntent(SessionIntent.RenameTask(active.id, task.instanceId, name.text.trim()))
+                        renamingTask = null
+                    }) { Text(stringResource(R.string.common_save)) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { renamingTask = null }) {
+                        Text(stringResource(R.string.dialog_cancel))
+                    }
+                },
+            )
+    }
     }
 }
 
@@ -202,6 +203,7 @@ internal fun ConfigurationSelectorRow(
     onAddTasks: () -> Unit,
     onToggleLog: () -> Unit,
     modifier: Modifier = Modifier,
+    showLogToggle: Boolean = true,
 ) {
     // 固定高度而非 IntrinsicSize.Min：三件东西各有各的固有高度（卡按文字、按钮按 Material
     // 最小尺寸），交给固有高度对齐必然是最高的那个说了算，压不下来
@@ -229,13 +231,15 @@ internal fun ConfigurationSelectorRow(
                 label = stringResource(R.string.tasks_add_task),
             )
             // 不给图标：两个字比任何图标都说得清，且「日志 / 关闭」等宽，切换时按钮不跳
-            RowActionButton(
-                onClick = onToggleLog,
-                enabled = true,
-                icon = null,
-                label = stringResource(if (logOpen) R.string.common_close else R.string.tasks_log),
-                active = logOpen,
-            )
+            if (showLogToggle) {
+                RowActionButton(
+                    onClick = onToggleLog,
+                    enabled = true,
+                    icon = null,
+                    label = stringResource(if (logOpen) R.string.common_close else R.string.tasks_log),
+                    active = logOpen,
+                )
+            }
         }
     }
 }

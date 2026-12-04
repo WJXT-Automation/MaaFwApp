@@ -7,9 +7,10 @@ import com.aliothmoon.maafw.notification.provider.DiscordProvider
 import com.aliothmoon.maafw.notification.provider.DiscordWebhookProvider
 import com.aliothmoon.maafw.notification.provider.GotifyProvider
 import com.aliothmoon.maafw.notification.provider.KookProvider
-import com.aliothmoon.maafw.notification.provider.NotificationHttpClient
+import com.aliothmoon.maafw.util.HttpClientHelper
 import com.aliothmoon.maafw.notification.provider.NotificationProvider
 import com.aliothmoon.maafw.notification.provider.QmsgProvider
+import com.aliothmoon.maafw.notification.provider.QmsgV3Provider
 import com.aliothmoon.maafw.notification.provider.ServerChanProvider
 import com.aliothmoon.maafw.notification.provider.SmtpProvider
 import com.aliothmoon.maafw.notification.provider.TelegramProvider
@@ -25,7 +26,7 @@ import org.junit.Test
  */
 class NotificationProviderCatalogTest {
 
-    private val http = mockk<NotificationHttpClient>()
+    private val http = mockk<HttpClientHelper>()
     private val settings = mockk<NotificationSettingsManager>()
 
     private val allProviders: List<NotificationProvider> = listOf(
@@ -38,6 +39,7 @@ class NotificationProviderCatalogTest {
         SmtpProvider(settings),
         BarkProvider(http, settings),
         QmsgProvider(http, settings),
+        QmsgV3Provider(http, settings),
         GotifyProvider(http, settings),
         CustomWebhookProvider(http, settings),
     )

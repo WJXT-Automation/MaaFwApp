@@ -1,5 +1,6 @@
 package com.aliothmoon.maafw.runner
 
+import android.util.Log
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.config.InMemoryUserConfigurationStore
 import com.aliothmoon.maafw.domain.ConfiguredTask
@@ -13,19 +14,25 @@ import com.aliothmoon.maafw.domain.TaskDefinition
 import com.aliothmoon.maafw.domain.TaskGroupDefinition
 import com.aliothmoon.maafw.domain.UserConfiguration
 import com.aliothmoon.maafw.i18n.isResource
+import com.aliothmoon.maafw.i18n.UiText
 import com.aliothmoon.maafw.i18n.uiTextOf
 import com.aliothmoon.maafw.project.FakeProjectRepository
 import com.aliothmoon.maafw.project.ProjectState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import timber.log.Timber
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RunLauncherTest {
@@ -40,7 +47,7 @@ class RunLauncherTest {
     private val definition = ProjectDefinition(
         name = "demo",
         version = "1",
-        controller = ControllerDefinition(),
+        controllers = listOf(ControllerDefinition()),
         resources = listOf(ResourceDefinition("官服", listOf("./base"))),
         tasks = listOf(
             TaskDefinition(
@@ -79,6 +86,7 @@ class RunLauncherTest {
         project: ProjectState = ProjectState.Ready(definition, emptyList()),
         configurationStore: InMemoryUserConfigurationStore = store(),
         runMode: RunMode = RunMode.BACKGROUND,
+        journal: RunJournal = DiscardingRunJournal,
     ) = RunLauncher(
         projectRepository = FakeProjectRepository(project),
         configurationStore = configurationStore,
@@ -87,8 +95,14 @@ class RunLauncherTest {
         hooks = hooks,
         runMode = { runMode },
         scope = scope,
-        journal = DiscardingRunJournal,
+        journal = journal,
+        renderText = { text -> (text as? UiText.Verbatim)?.value ?: "<res>" },
     )
+
+    private fun precheck(id: String = "test", verdict: suspend (RunContext) -> Verdict) = object : RunPrecheck {
+        override val id = id
+        override suspend fun evaluate(ctx: RunContext) = verdict(ctx)
+    }
 
     private fun fastStub(scope: CoroutineScope) = StubRunnerPort(
         scope = scope,
@@ -119,6 +133,24 @@ class RunLauncherTest {
 
         assertEquals(RunLaunchResult.Started, launcher.launch(RunTrigger.Manual))
         assertEquals(1, keepAlive.startCount)
+    }
+
+    @Test
+    fun `journal and runner receive the same generated execution id`() = runTest(testDispatcher) {
+        val runner = RecordingEventRunnerPort()
+        val journal = RecordingRunJournal()
+        val launcher = launcher(
+            scope = backgroundScope,
+            runner = runner,
+            hooks = listOf(SessionLogHook(journal)),
+            journal = journal,
+        )
+
+        assertEquals(RunLaunchResult.Started, launcher.launch(RunTrigger.Manual))
+
+        val executionId = journal.begins.singleOrNull()?.second
+        assertTrue(executionId != null && executionId.isNotBlank())
+        assertEquals(listOf(executionId), runner.startedExecutionIds)
     }
 
     /** 保活是执行的一部分：没受理就拉，前台服务会因为读到非 busy 而当场自停 */
@@ -177,7 +209,7 @@ class RunLauncherTest {
         val launcher = launcher(
             scope = backgroundScope,
             runner = runner,
-            prechecks = listOf(RunPrecheck { Verdict.Block(uiTextOf(R.string.runner_foreground_blocked)) }),
+            prechecks = listOf(precheck { Verdict.Block(uiTextOf(R.string.runner_foreground_blocked)) }),
             hooks = listOf(hook),
         )
 
@@ -185,29 +217,63 @@ class RunLauncherTest {
 
         assertTrue(result is RunLaunchResult.Blocked)
         assertTrue((result as RunLaunchResult.Blocked).reason.isResource(R.string.runner_foreground_blocked))
+        assertEquals(BlockSource.Precheck("test"), result.source)
         // 检查在改环境之前，挂载物一个都不该跑
         assertEquals(emptyList<String>(), hook.log)
         assertEquals(RunnerPhase.Idle, runner.state.value.phase)
     }
 
     @Test
-    fun `foreground mode can launch and background passes`() = runTest(testDispatcher) {
-        suspend fun launchIn(mode: RunMode) = launcher(
+    fun `foreground schedule without a declared target fails before dispatch`() = runTest(testDispatcher) {
+        suspend fun launchIn(mode: RunMode, trigger: RunTrigger = RunTrigger.Manual) = launcher(
             scope = backgroundScope,
             runner = fastStub(backgroundScope),
-            prechecks = emptyList(),
+            prechecks = listOf(ForegroundModePrecheck),
             runMode = mode,
-        ).launch(RunTrigger.Manual)
+        ).launch(trigger)
 
+        // 手动启动允许使用当前游戏；定时不能猜测主屏上是什么应用。
         assertEquals(RunLaunchResult.Started, launchIn(RunMode.FOREGROUND))
         assertEquals(RunLaunchResult.Started, launchIn(RunMode.BACKGROUND))
+        val blocked = launchIn(RunMode.FOREGROUND, RunTrigger.Schedule("s1")) as RunLaunchResult.Blocked
+        assertTrue(blocked.reason.isResource(R.string.runner_foreground_target_missing))
+        assertEquals(BlockSource.Precheck(ForegroundModePrecheck.ID), blocked.source)
     }
 
     /** 确认循环：先问，带着 token 重跑就该放行 */
     @Test
+    fun `foreground schedule reaches dispatch after wake countdown and target preparation`() = runTest(testDispatcher) {
+        val events = mutableListOf<String>()
+        fun stage(name: String, at: Int) = object : RunEnvHook {
+            override val id = name
+            override val anchor = Anchor.BeforeDispatch
+            override val order = at
+            override val gating = true
+            override suspend fun engage(ctx: RunContext): EngageResult {
+                events += name
+                assertTrue(ctx.trigger is RunTrigger.Schedule)
+                return EngageResult.Skipped()
+            }
+        }
+        val declared = definition.copy(controllers = listOf(ControllerDefinition(raw = buildJsonObject {
+            put("foreground_start_app", "com.fzlbd.xzalg")
+        })))
+        val run = launcher(
+            scope = backgroundScope, runner = fastStub(backgroundScope),
+            project = ProjectState.Ready(declared, emptyList()), runMode = RunMode.FOREGROUND,
+            prechecks = listOf(ForegroundModePrecheck),
+            hooks = listOf(stage("target", HookOrder.OVERLAY_CLEAR + 1),
+                stage("wake", HookOrder.WAKE_UNLOCK), stage("countdown", HookOrder.COUNTDOWN),
+                stage("hide", HookOrder.OVERLAY_CLEAR)),
+        )
+        assertEquals(RunLaunchResult.Started, run.launch(RunTrigger.Schedule("daily")))
+        assertEquals(listOf("wake", "countdown", "hide", "target"), events)
+    }
+
+    @Test
     fun `confirmation is asked once and the re-run passes`() = runTest(testDispatcher) {
         val token = ConfirmToken("demo")
-        val check = RunPrecheck { ctx ->
+        val check = precheck { ctx ->
             if (token in ctx.acknowledged) Verdict.Pass
             else Verdict.NeedsConfirmation(token, uiTextOf(R.string.msg_no_executable_tasks))
         }
@@ -232,7 +298,7 @@ class RunLauncherTest {
             scope = backgroundScope,
             runner = fastStub(backgroundScope),
             prechecks = listOf(
-                RunPrecheck { Verdict.NeedsConfirmation(token, uiTextOf(R.string.msg_no_executable_tasks)) },
+                precheck { Verdict.NeedsConfirmation(token, uiTextOf(R.string.msg_no_executable_tasks)) },
             ),
         )
 
@@ -240,19 +306,30 @@ class RunLauncherTest {
 
         assertTrue(result is RunLaunchResult.Blocked)
         assertTrue((result as RunLaunchResult.Blocked).reason.isResource(R.string.msg_no_executable_tasks))
+        // 降级来的拦截也要认得出是哪一道，定时记账靠它分档
+        assertEquals(BlockSource.Precheck("test"), result.source)
+
+        // 悬浮窗同样没地方弹框
+        assertTrue(launcher.launch(RunTrigger.Overlay) is RunLaunchResult.Blocked)
     }
 
+    /** 提醒类没人可问时照跑：拦下的话定时任务会因为一个护眼开关整轮不跑 */
     @Test
-    fun `scheduled countdown completes before hook timeout`() = runTest(testDispatcher) {
-        val launcher = launcher(
+    fun `advisory confirmation passes when nobody can answer`() = runTest(testDispatcher) {
+        val token = ConfirmToken("demo")
+        fun launcherWithAdvisory() = launcher(
             scope = backgroundScope,
             runner = fastStub(backgroundScope),
-            hooks = listOf(CountdownHook),
+            prechecks = listOf(
+                precheck {
+                    Verdict.NeedsConfirmation(token, uiTextOf(R.string.msg_no_executable_tasks), advisory = true)
+                },
+            ),
         )
 
-        val result = launcher.launch(RunTrigger.Schedule("s1"))
-
-        assertEquals(RunLaunchResult.Started, result)
+        assertEquals(RunLaunchResult.Started, launcherWithAdvisory().launch(RunTrigger.Schedule("s1")))
+        assertEquals(RunLaunchResult.Started, launcherWithAdvisory().launch(RunTrigger.Overlay))
+        assertTrue(launcherWithAdvisory().launch(RunTrigger.Manual) is RunLaunchResult.NeedsConfirmation)
     }
 
     /** 检查忘了消费自己的 token 就会无限弹框；守卫把它挡成一次明确失败 */
@@ -263,7 +340,7 @@ class RunLauncherTest {
             scope = backgroundScope,
             runner = fastStub(backgroundScope),
             prechecks = listOf(
-                RunPrecheck { Verdict.NeedsConfirmation(token, uiTextOf(R.string.msg_no_executable_tasks)) },
+                precheck { Verdict.NeedsConfirmation(token, uiTextOf(R.string.msg_no_executable_tasks)) },
             ),
         )
 
@@ -338,7 +415,11 @@ class RunLauncherTest {
 
         assertTrue(result is RunLaunchResult.Rejected)
         assertEquals(listOf("engage:env", "release:env"), log)
-        assertEquals(RunEndReason.NotRun(NotRunCause.Rejected), hook.releaseReason)
+        // 收尾拿到的原因与调用方拿到的同一句：运行日志靠它写出是哪一步被拒
+        assertEquals(
+            RunEndReason.NotRun(NotRunCause.Rejected, (result as RunLaunchResult.Rejected).reason),
+            hook.releaseReason,
+        )
     }
 
     @Test
@@ -360,8 +441,25 @@ class RunLauncherTest {
 
         assertTrue(result is RunLaunchResult.Blocked)
         assertEquals(listOf("engage:ok", "release:ok"), log)
-        assertEquals(RunEndReason.NotRun(NotRunCause.HookFailed), ok.releaseReason)
+        val notRun = ok.releaseReason as RunEndReason.NotRun
+        assertEquals(NotRunCause.HookFailed, notRun.cause)
+        assertTrue(notRun.reason!!.isResource(R.string.msg_hook_failed))
+        // engage 抛出的异常一路带到收尾与调用方，堆栈才进得了日志
+        assertEquals("解锁失败", notRun.error?.message)
+        assertEquals("解锁失败", (result as RunLaunchResult.Blocked).error?.message)
+        assertEquals(BlockSource.Hook("bad", NotRunCause.HookFailed), result.source)
         assertEquals(RunnerPhase.Idle, runner.state.value.phase)
+    }
+
+    @Test
+    fun `a full scheduled countdown is not cut off by the engage timeout`() = runTest(testDispatcher) {
+        val launcher = launcher(
+            scope = backgroundScope,
+            runner = fastStub(backgroundScope),
+            hooks = listOf(CountdownHook),
+        )
+
+        assertEquals(RunLaunchResult.Started, launcher.launch(RunTrigger.Schedule("s1")))
     }
 
     @Test
@@ -389,7 +487,12 @@ class RunLauncherTest {
 
         assertTrue(result is RunLaunchResult.Blocked)
         assertTrue((result as RunLaunchResult.Blocked).reason.isResource(R.string.run_countdown_cancelled))
-        assertEquals(RunEndReason.NotRun(NotRunCause.Cancelled), recorder.releaseReason)
+        // 用户取消与真失败分开：前者不该发「没跑起来」的通知
+        assertEquals(BlockSource.Hook("countdown", NotRunCause.Cancelled), result.source)
+        assertEquals(
+            RunEndReason.NotRun(NotRunCause.Cancelled, uiTextOf(R.string.run_countdown_cancelled)),
+            recorder.releaseReason,
+        )
         assertEquals(
             listOf(
                 RunStep("env", HookOutcome.ENGAGED),
@@ -557,6 +660,237 @@ class RunLauncherTest {
         assertEquals(RunnerPhase.Stopping, runner.state.value.phase)
     }
 
+    /** 界面上的提示一闪就没了，没跑起来的原因与异常都要留在 app.log */
+    @Test
+    fun `a blocked round is logged with its reason and stack`() = runTest(testDispatcher) {
+        val logs = RecordingTree()
+        Timber.plant(logs)
+        try {
+            val bad = RecordingHook(
+                "bad", Anchor.BeforeDispatch, gating = true,
+                failWith = IllegalStateException("解锁失败"),
+            )
+            val launcher = launcher(scope = backgroundScope, runner = fastStub(backgroundScope), hooks = listOf(bad))
+
+            launcher.launch(RunTrigger.Schedule("s1"))
+
+            // Timber 把堆栈拼在正文后面，堆栈里又有本用例的方法名，只能按开头认
+            val entry = logs.entries.single { it.priority == Log.WARN && it.message.startsWith("run ") }
+            assertTrue(entry.message, entry.message.startsWith("run schedule:s1 (active) blocked by Hook(id=bad, cause=HookFailed): "))
+            assertEquals("解锁失败", entry.error?.message)
+        } finally {
+            Timber.uproot(logs)
+        }
+    }
+
+    @Test
+    fun `a started round is not logged as a failure`() = runTest(testDispatcher) {
+        val logs = RecordingTree()
+        Timber.plant(logs)
+        try {
+            val launcher = launcher(scope = backgroundScope, runner = fastStub(backgroundScope))
+
+            assertEquals(RunLaunchResult.Started, launcher.launch(RunTrigger.Manual))
+            assertTrue(logs.entries.none { it.priority >= Log.WARN })
+        } finally {
+            Timber.uproot(logs)
+        }
+    }
+
+    private class RecordingTree : Timber.Tree() {
+        data class Entry(val priority: Int, val message: String, val error: Throwable?)
+
+        val entries = mutableListOf<Entry>()
+
+        override fun log(priority: Int, tag: String?, message: String, t: Throwable?) {
+            entries += Entry(priority, message, t)
+        }
+    }
+
+    // ── 排队 ─────────────────────────────────────────────────────────
+
+    /** 两条定时同一刻到：后到的先等前一发投递完，再等那一轮连收尾都走完 */
+    @Test
+    fun `a queued launch waits for the earlier round to dispatch, run and release`() = runTest(testDispatcher) {
+        val log = mutableListOf<String>()
+        val slowEngage = object : RunEnvHook {
+            override val id = "slow"
+            override val anchor = Anchor.BeforeDispatch
+            override val order = 0
+            override val gating = false
+            override suspend fun engage(ctx: RunContext): EngageResult {
+                log += "engage"
+                delay(500)
+                return EngageResult.Engaged(Release { log += "release" })
+            }
+        }
+        val waits = mutableListOf<String>()
+        val launcher = launcher(
+            scope = backgroundScope,
+            runner = slowStub(backgroundScope),
+            hooks = listOf(slowEngage),
+        )
+        fun queued(strategyId: String) = async {
+            launcher.launch(
+                RunTrigger.Schedule(strategyId),
+                whenBusy = WhenBusy.Queue(60_000),
+                progress = RunProgress { hookId, _ -> waits += "$strategyId:$hookId" },
+            )
+        }
+
+        val first = queued("s1")
+        val second = queued("s2")
+        advanceTimeBy(2_000)
+
+        assertEquals(RunLaunchResult.Started, first.await())
+        assertEquals(RunLaunchResult.Started, second.await())
+        assertEquals(listOf("engage", "release", "engage", "release"), log)
+        assertEquals(listOf("s2:${WhenBusy.Queue.PROGRESS_ID}"), waits)
+    }
+
+    @Test
+    fun `a rejecting launch during another dispatch is blocked as busy`() = runTest(testDispatcher) {
+        val slowEngage = object : RunEnvHook {
+            override val id = "slow"
+            override val anchor = Anchor.BeforeDispatch
+            override val order = 0
+            override val gating = false
+            override suspend fun engage(ctx: RunContext): EngageResult {
+                delay(500)
+                return EngageResult.Skipped()
+            }
+        }
+        val launcher = launcher(
+            scope = backgroundScope,
+            runner = fastStub(backgroundScope),
+            hooks = listOf(slowEngage),
+        )
+
+        val first = async { launcher.launch(RunTrigger.Manual) }
+        val second = launcher.launch(RunTrigger.Overlay)
+        advanceTimeBy(1_000)
+
+        assertEquals(BlockSource.Busy, (second as RunLaunchResult.Blocked).source)
+        assertEquals(RunLaunchResult.Started, first.await())
+    }
+
+    /** 上一轮已落回 Idle、收尾还在跑：当场 engage 会被它的收尾掐掉，要等它收完，且算作有人在等 */
+    @Test
+    fun `a launch right after a round waits for that round's release`() = runTest(testDispatcher) {
+        for (whenBusy in listOf(WhenBusy.Reject, WhenBusy.Preempt)) {
+            val log = mutableListOf<String>()
+            var waitersSeenInRelease: Boolean? = null
+            lateinit var launcher: RunLauncher
+            val slowRelease = object : RunEnvHook {
+                override val id = "slow-release"
+                override val anchor = Anchor.BeforeDispatch
+                override val order = 0
+                override val gating = false
+                override suspend fun engage(ctx: RunContext): EngageResult {
+                    log += "engage"
+                    return EngageResult.Engaged(Release {
+                        delay(2_000)
+                        if (waitersSeenInRelease == null) waitersSeenInRelease = launcher.hasWaiters
+                        log += "release"
+                    })
+                }
+            }
+            launcher = launcher(scope = backgroundScope, runner = slowStub(backgroundScope), hooks = listOf(slowRelease))
+
+            assertEquals(RunLaunchResult.Started, launcher.launch(RunTrigger.Manual))
+            // 跑完只要两三百毫秒，此刻已 Idle，收尾还卡在 delay 里
+            advanceTimeBy(1_000)
+            val second = async { launcher.launch(RunTrigger.Manual, whenBusy = whenBusy) }
+            advanceTimeBy(6_000)
+
+            assertEquals(whenBusy.toString(), RunLaunchResult.Started, second.await())
+            assertEquals(whenBusy.toString(), listOf("engage", "release", "engage", "release"), log)
+            assertEquals(whenBusy.toString(), true, waitersSeenInRelease)
+        }
+    }
+
+    /** 进门时上一轮还在跑、检查期间才停下：挂载前仍要等它收尾，检查那段也要算作有人在等 */
+    @Test
+    fun `a round that stops during prechecks is still waited out`() = runTest(testDispatcher) {
+        val log = mutableListOf<String>()
+        var waitersSeenInRelease: Boolean? = null
+        var slowCheck = false
+        lateinit var launcher: RunLauncher
+        val slowRelease = object : RunEnvHook {
+            override val id = "slow-release"
+            override val anchor = Anchor.BeforeDispatch
+            override val order = 0
+            override val gating = false
+            override suspend fun engage(ctx: RunContext): EngageResult {
+                log += "engage"
+                return EngageResult.Engaged(Release {
+                    delay(2_000)
+                    if (waitersSeenInRelease == null) waitersSeenInRelease = launcher.hasWaiters
+                    log += "release"
+                })
+            }
+        }
+        launcher = launcher(
+            scope = backgroundScope,
+            runner = slowStub(backgroundScope),
+            prechecks = listOf(precheck { if (slowCheck) delay(1_000); Verdict.Pass }),
+            hooks = listOf(slowRelease),
+        )
+
+        assertEquals(RunLaunchResult.Started, launcher.launch(RunTrigger.Manual))
+        slowCheck = true
+        // 此刻上一轮还在跑；它在本轮检查的那一秒里停下并开始收尾
+        val second = async { launcher.launch(RunTrigger.Manual) }
+        advanceTimeBy(8_000)
+
+        assertEquals(RunLaunchResult.Started, second.await())
+        assertEquals(listOf("engage", "release", "engage", "release"), log)
+        assertEquals(true, waitersSeenInRelease)
+    }
+
+    /** 重新解压持着闸门：当场起跑的报正在启动，排队的定时等它解完才投 */
+    @Test
+    fun `launches wait out a whenIdle block`() = runTest(testDispatcher) {
+        val launcher = launcher(scope = backgroundScope, runner = fastStub(backgroundScope))
+        val log = mutableListOf<String>()
+
+        val reinstall = async {
+            launcher.whenIdle {
+                log += "unpack start"
+                delay(1_000)
+                log += "unpack end"
+            }
+        }
+        advanceTimeBy(100)
+        val rejected = launcher.launch(RunTrigger.Overlay)
+        val queued = async {
+            launcher.launch(RunTrigger.Schedule("s1"), whenBusy = WhenBusy.Queue(60_000)).also { log += "queued started" }
+        }
+        advanceTimeBy(2_000)
+        reinstall.await()
+
+        assertEquals(BlockSource.Busy, (rejected as RunLaunchResult.Blocked).source)
+        assertEquals(RunLaunchResult.Started, queued.await())
+        assertEquals(listOf("unpack start", "unpack end", "queued started"), log)
+    }
+
+    @Test
+    fun `a queued launch gives up once its window passes`() = runTest(testDispatcher) {
+        val runner = StubRunnerPort(
+            scope = backgroundScope,
+            scenario = StubRunnerScenario(prepareDelayMillis = 60_000, taskDelayMillis = 60_000),
+        )
+        val launcher = launcher(scope = backgroundScope, runner = runner)
+        assertEquals(RunLaunchResult.Started, launcher.launch(RunTrigger.Manual))
+
+        val queued = async {
+            launcher.launch(RunTrigger.Schedule("s1"), whenBusy = WhenBusy.Queue(1_000))
+        }
+        advanceTimeBy(2_000)
+
+        assertEquals(RunLaunchResult.QueueTimedOut, queued.await())
+    }
+
     private class RecordingHook(
         override val id: String,
         override val anchor: Anchor,
@@ -576,5 +910,17 @@ class RunLauncherTest {
                 log += "release:$id"
             })
         }
+    }
+
+    private class RecordingRunJournal : RunJournal {
+        val begins = mutableListOf<Pair<RunPlan, String>>()
+
+        override suspend fun begin(plan: RunPlan, executionId: String) {
+            begins += plan to executionId
+        }
+
+        override suspend fun end(executionId: String, reason: RunEndReason) = Unit
+
+        override fun note(executionId: String, level: RunNote, text: UiText) = Unit
     }
 }

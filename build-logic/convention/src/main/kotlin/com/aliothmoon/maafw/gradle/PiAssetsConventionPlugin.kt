@@ -1,6 +1,7 @@
 package com.aliothmoon.maafw.gradle
 
 import com.android.build.api.variant.ApplicationAndroidComponentsExtension
+import org.gradle.api.GradleException
 import org.gradle.api.Plugin
 import org.gradle.api.Project
 import org.gradle.api.tasks.PathSensitivity
@@ -9,6 +10,7 @@ import org.gradle.api.tasks.bundling.Zip
 import org.gradle.kotlin.dsl.configure
 import org.gradle.kotlin.dsl.register
 import java.security.MessageDigest
+import java.util.zip.ZipFile
 
 /**
  * The chain that syncs the external PI project into a single archive; apply after
@@ -53,26 +55,51 @@ class PiAssetsConventionPlugin : Plugin<Project> {
                 }
             }
 
+            // Not inside packPiArchive: an empty piDir turns that task NO-SOURCE so its actions never
+            // run, and directories left empty by include/exclude would silently vanish under includeEmptyDirs = false
+            val verifyPiAssets = tasks.register("verifyPiAssets") {
+                group = "verification"
+                description = "Fail packaging when a resource directory declared for Android in interface.json is missing from the synced PI tree"
+                dependsOn(syncPiAssets)
+                onlyIf { assetsSourceDir != null }
+                doLast {
+                    val root = piDir.get().asFile
+                    val problems = verifySyncedPiAssets(root)
+                    if (problems.isNotEmpty()) {
+                        throw GradleException(
+                            "the synced PI tree in $root is missing resource directories declared in interface.json (check include/exclude in the profile)\n" +
+                                problems.joinToString("\n") { "  - $it" },
+                        )
+                    }
+                }
+            }
+
             val packPiArchive = tasks.register<Zip>("packPiArchive") {
                 group = "build"
                 description = "Pack the synced PI tree into assets/pi.zip"
-                dependsOn(syncPiAssets)
+                dependsOn(syncPiAssets, verifyPiAssets)
                 from(piDir)
                 destinationDirectory.set(packedDir)
                 archiveFileName.set("pi.zip")
                 includeEmptyDirs = false
                 isPreserveFileTimestamps = false
                 isReproducibleFileOrder = true
+                doLast {
+                    val archive = archiveFile.get().asFile
+                    val entries = ZipFile(archive).use { it.size() }
+                    logger.lifecycle("PI archive pi.zip  ${archive.length().toSizeText()}  $entries entries")
+                }
             }
 
             val writePiFingerprint = tasks.register("writePiFingerprint") {
                 group = "build"
-                description = "Write the SHA-256 fingerprint for assets/pi.zip"
+                description = "Hash the PI archive so same-version reinstalls refresh changed resources"
                 dependsOn(packPiArchive)
                 val archive = packPiArchive.flatMap { it.archiveFile }
                 val fingerprint = packedDir.map { it.file("pi.fingerprint") }
-                inputs.file(archive)
+                inputs.files(archive)
                 outputs.file(fingerprint)
+                onlyIf { archive.get().asFile.isFile }
                 doLast {
                     val digest = MessageDigest.getInstance("SHA-256")
                     archive.get().asFile.inputStream().buffered().use { input ->
@@ -83,9 +110,7 @@ class PiAssetsConventionPlugin : Plugin<Project> {
                             digest.update(buffer, 0, count)
                         }
                     }
-                    fingerprint.get().asFile.writeText(
-                        digest.digest().joinToString("") { "%02x".format(it) }
-                    )
+                    fingerprint.get().asFile.writeText(digest.digest().joinToString("") { "%02x".format(it) })
                 }
             }
 
@@ -107,6 +132,7 @@ class PiAssetsConventionPlugin : Plugin<Project> {
                 .configureEach {
                     inputs.files(packedDir.map { it.asFileTree })
                         .withPathSensitivity(PathSensitivity.RELATIVE)
+                    dependsOn(verifyPiAssets)
                 }
         }
     }

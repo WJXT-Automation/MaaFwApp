@@ -9,11 +9,6 @@ static jstring ping(JNIEnv *env, jclass clazz) {
     return env->NewStringUTF("LibBridge");
 }
 
-static void nativeSetContactSupport(JNIEnv *env, jclass clazz, jboolean supported) {
-    (void) env; (void) clazz;
-    SetInputContactSupport(supported == JNI_TRUE);
-}
-
 static jobject nativeGetFrameBufferBitmap(JNIEnv *env, jclass clazz) {
     (void) clazz;
     return CreateFrameBufferBitmap(env);
@@ -22,6 +17,11 @@ static jobject nativeGetFrameBufferBitmap(JNIEnv *env, jclass clazz) {
 static void nativeSetPreviewSurface(JNIEnv *env, jclass clazz, jobject jSurface) {
     (void) clazz;
     SetPreviewSurface(env, jSurface);
+}
+
+static void nativeShutdownPreview(JNIEnv *env, jclass clazz) {
+    (void) clazz;
+    ShutdownPreview(env);
 }
 
 static jobject nativeSetupNativeCapturer(JNIEnv *env, jclass clazz, jint width, jint height) {
@@ -41,14 +41,32 @@ static jlong nativeGetFrameCount(JNIEnv *env, jclass clazz) {
     return static_cast<jlong>(GetFrameCount());
 }
 
+static jboolean nativeBlankFrame(JNIEnv *env, jclass clazz, jlong expectedFrameCount) {
+    (void) env;
+    (void) clazz;
+    const auto expected = static_cast<int64_t>(expectedFrameCount);
+    if (!BlankFrame(expected)) {
+        return JNI_FALSE;
+    }
+    BlankPreview(expected);
+    return JNI_TRUE;
+}
+
+static jstring nativeDescribeReleaseStage(JNIEnv *env, jclass clazz) {
+    (void) clazz;
+    return env->NewStringUTF(DescribeReleaseStage().c_str());
+}
+
 static JNINativeMethod gMethods[] = {
         {"ping",                  "()Ljava/lang/String;",        reinterpret_cast<void *>(ping)},
-        {"setContactSupport",     "(Z)V",                         reinterpret_cast<void *>(nativeSetContactSupport)},
         {"setupNativeCapturer",   "(II)Landroid/view/Surface;",  reinterpret_cast<void *>(nativeSetupNativeCapturer)},
         {"releaseNativeCapturer", "()V",                         reinterpret_cast<void *>(nativeReleaseNativeCapturer)},
         {"setPreviewSurface",     "(Ljava/lang/Object;)V",       reinterpret_cast<void *>(nativeSetPreviewSurface)},
+        {"shutdownPreview",       "()V",                         reinterpret_cast<void *>(nativeShutdownPreview)},
         {"getFrameBufferBitmap",  "()Landroid/graphics/Bitmap;", reinterpret_cast<void *>(nativeGetFrameBufferBitmap)},
         {"getFrameCount",         "()J",                         reinterpret_cast<void *>(nativeGetFrameCount)},
+        {"blankFrame",            "(J)Z",                        reinterpret_cast<void *>(nativeBlankFrame)},
+        {"describeReleaseStage",  "()Ljava/lang/String;",        reinterpret_cast<void *>(nativeDescribeReleaseStage)},
 };
 
 static constexpr char kNativeBridgeClass[] = "com/aliothmoon/maafw/bridge/NativeBridgeLib";
@@ -89,7 +107,7 @@ JNIEXPORT void JNICALL JNI_OnUnload(JavaVM *vm, void *reserved) {
 
     JNIEnv *env = nullptr;
     if (vm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6) == JNI_OK && env) {
-        SetPreviewSurface(env, nullptr);
+        ShutdownPreview(env);
         ReleaseInputBridge(env);
     }
 }

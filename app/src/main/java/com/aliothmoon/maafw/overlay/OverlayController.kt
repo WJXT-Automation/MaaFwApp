@@ -4,13 +4,11 @@ import android.app.Application
 import android.content.ComponentCallbacks
 import android.content.Intent
 import android.content.res.Configuration
+import android.os.SystemClock
 import android.graphics.Color
 import android.view.ViewGroup
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.ComposeView
 import androidx.lifecycle.setViewTreeLifecycleOwner
 import androidx.lifecycle.setViewTreeViewModelStoreOwner
@@ -23,8 +21,12 @@ import com.aliothmoon.maafw.runner.RunnerPhase
 import com.aliothmoon.maafw.runner.RunnerPort
 import com.aliothmoon.maafw.runner.isBusy
 import com.aliothmoon.maafw.service.AccessibilityHelperService
+import com.aliothmoon.maafw.session.SessionEffect
+import com.aliothmoon.maafw.session.SessionViewModel
+import com.aliothmoon.maafw.session.TaskSurface
 import com.aliothmoon.maafw.settings.AppSettingsGateway
 import com.aliothmoon.maafw.theme.MaaFwTheme
+import com.aliothmoon.maafw.theme.ProvideUiScale
 import com.petterp.floatingx.FloatingX
 import com.petterp.floatingx.assist.FxDisplayMode
 import com.petterp.floatingx.assist.FxGravity
@@ -35,10 +37,18 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import timber.log.Timber
 
 /**
@@ -50,6 +60,7 @@ class OverlayController(
     private val appSettings: AppSettingsGateway,
     val borderOverlayManager: BorderOverlayManager,
     private val viewModelOwner: OverlayViewModelOwner,
+    private val sessionViewModel: SessionViewModel,
 ) {
 
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
@@ -61,8 +72,16 @@ class OverlayController(
 
     private val isPanelLocked = MutableStateFlow(true)
 
+    /** 面板「导出」的跨窗口通道：SAF 导出在 Activity 里（LogExportController），悬浮窗只发请求 */
+    private val _exportLogRequests = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val exportLogRequests: SharedFlow<Unit> = _exportLogRequests.asSharedFlow()
+
     private var currentMode: OverlayControlMode = OverlayControlMode.FLOAT_BALL
     private var phaseJob: Job? = null
+    private var scheduledRun = false
+
+    @Volatile
+    private var panelHiddenAtMs = 0L
     private var panelLayout: Pair<Int, Int>? = null
 
     private val configCallback = object : ComponentCallbacks {
@@ -190,29 +209,43 @@ class OverlayController(
         panelLayout?.let { layoutParams = ViewGroup.LayoutParams(it.first, it.second) }
         setContent {
             val themeStyle by appSettings.themeStyle.collectAsState()
-            MaaFwTheme(themeStyle = themeStyle) {
-                // 不用 collectAsStateWithLifecycle：悬浮窗隐藏时 owner 停在 CREATED，
-                // 那样收不到运行态变化，再显示出来就是过期数据
-                val state by runnerPort.state.collectAsState()
-                val locked by isPanelLocked.collectAsState()
-                OverlayPanel(
-                    state = state,
-                    isLocked = locked,
-                    onStop = { scope.launch { runnerPort.stop() } },
-                    onBackToApp = ::bringAppToFront,
-                    onLockToggle = { setPanelLocked(it) },
-                    onClose = ::onPanelClosed,
-                )
+            val uiScale by appSettings.uiScale.collectAsState()
+            ProvideUiScale(uiScale, overlay = true) {
+                MaaFwTheme(themeStyle = themeStyle) {
+                    // 不用 collectAsStateWithLifecycle：悬浮窗隐藏时 owner 停在 CREATED，
+                    // 那样收不到运行态变化，再显示出来就是过期数据
+                    val state by sessionViewModel.uiState.collectAsState()
+                    val logEntries by sessionViewModel.runLog.collectAsState()
+                    val locked by isPanelLocked.collectAsState()
+                    OverlayPanel(
+                        state = state,
+                        logEntries = { logEntries },
+                        isLocked = locked,
+                        onIntent = sessionViewModel::onIntent,
+                        onBackToApp = ::bringAppToFront,
+                        onExportLog = ::requestExportLog,
+                        onLockToggle = { setPanelLocked(it) },
+                        onHide = ::onPanelClosed,
+                        showLogRequests = overlayLogRequests,
+                    )
+                }
             }
         }
     }
 
+    private val overlayLogRequests: Flow<Unit> = sessionViewModel.effects
+        .filter { it is SessionEffect.ShowRunLog && it.surface == TaskSurface.Overlay }
+        .map { }
+
     private fun createBallView(): ComposeView = newComposeView().apply {
         setContent {
             val themeStyle by appSettings.themeStyle.collectAsState()
-            MaaFwTheme(themeStyle = themeStyle) {
-                val state by runnerPort.state.collectAsState()
-                FloatBall(phase = state.phase, onClick = ::onBallClick)
+            val uiScale by appSettings.uiScale.collectAsState()
+            ProvideUiScale(uiScale, overlay = true) {
+                MaaFwTheme(themeStyle = themeStyle) {
+                    val state by runnerPort.state.collectAsState()
+                    FloatBall(phase = state.phase, onClick = ::onBallClick)
+                }
             }
         }
     }
@@ -244,6 +277,12 @@ class OverlayController(
             .onFailure { Timber.w(it, "Failed to return to app") }
     }
 
+    /** Activity 被系统回收后这条会丢（无 replay）；悬浮窗活着时 Activity 基本也活着，v1 接受 */
+    fun requestExportLog() {
+        bringAppToFront()
+        _exportLogRequests.tryEmit(Unit)
+    }
+
     private fun setPanelLocked(locked: Boolean) {
         isPanelLocked.value = locked
         FloatingX.controlOrNull(PANEL_TAG)?.updateConfig {
@@ -255,6 +294,7 @@ class OverlayController(
 
     /** 由 UI 显式开启；不自动开是因为悬浮窗要盖住别人的画面，得用户点头 */
     fun show() {
+        if (scheduledRun) return
         if (appSettings.runMode.value != RunMode.FOREGROUND) {
             Timber.w("Not in foreground mode; ignoring control overlay show request")
             return
@@ -283,13 +323,54 @@ class OverlayController(
     }
 
     private fun showPanel() {
+        if (scheduledRun) return
         viewModelOwner.start()
         FloatingX.controlOrNull(PANEL_TAG)?.show()
     }
 
+    /** 主线程调用 */
     private fun hidePanel() {
-        FloatingX.controlOrNull(PANEL_TAG)?.hide()
+        val control = FloatingX.controlOrNull(PANEL_TAG)
+        if (control?.isShow() == true) {
+            control.hide()
+            panelHiddenAtMs = SystemClock.uptimeMillis()
+        }
         viewModelOwner.stop()
+    }
+
+    /**
+     * 前台模式投递前收干净面板：面板盖在主屏上，Runner 一开跑就截首帧，面板还在会被当成目标应用画面
+     *
+     * 进 busy 时 [onPhaseChanged] 也会收，但那是受理之后、经状态流异步到的，赶不上
+     */
+    suspend fun awaitPanelCleared() {
+        if (!_isActive.value) return
+        val hiddenAt = withContext(Dispatchers.Main) {
+            hidePanel()
+            panelHiddenAtMs
+        }
+        val remaining = PANEL_CLEAR_SETTLE_MS - (SystemClock.uptimeMillis() - hiddenAt)
+        if (remaining > 0) delay(remaining)
+    }
+
+    /** 前台定时整轮隐藏控制层，防止悬浮球截获游戏点击；停止入口留在通知栏。 */
+    suspend fun hideForScheduledRun(): com.aliothmoon.maafw.runner.Release = withContext(Dispatchers.Main) {
+        val restore = _isActive.value
+        scheduledRun = true
+        try {
+            hideAll()
+            delay(PANEL_CLEAR_SETTLE_MS)
+        } catch (error: Throwable) {
+            scheduledRun = false
+            if (restore) show()
+            throw error
+        }
+        com.aliothmoon.maafw.runner.Release {
+            withContext(Dispatchers.Main) {
+                scheduledRun = false
+                if (restore && !runnerPort.state.value.phase.isBusy) show()
+            }
+        }
     }
 
     private fun showBall() = FloatingX.controlOrNull(BALL_TAG)?.show()
@@ -323,11 +404,11 @@ class OverlayController(
     }
 
     private fun registerVolumeKeyListener() {
-        AccessibilityHelperService.onVolumeUpDownPressed.set { scope.launch { togglePanel() } }
+        AccessibilityHelperService.setVolumeComboListener { scope.launch { togglePanel() } }
     }
 
     private fun unregisterVolumeKeyListener() {
-        AccessibilityHelperService.onVolumeUpDownPressed.set(null)
+        AccessibilityHelperService.setVolumeComboListener(null)
     }
 
     // ── 布局 ──
@@ -358,6 +439,9 @@ class OverlayController(
 
     private companion object {
         const val PANEL_TAG = "maafw_overlay_panel"
+
+        /** 窗口撤掉到合成进屏幕、再进截图要几帧，实测（MaaMeow）主线程忙时约 150ms */
+        private const val PANEL_CLEAR_SETTLE_MS = 300L
         const val BALL_TAG = "maafw_overlay_ball"
     }
 }

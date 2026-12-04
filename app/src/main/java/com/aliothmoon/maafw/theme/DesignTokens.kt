@@ -21,6 +21,9 @@ object MaaDesignTokens {
         val md: Dp = 12.dp
         val lg: Dp = 16.dp
         val xl: Dp = 20.dp
+
+        /** 自绘对话框的内边距：比 [xl] 再松一档，与 M3 弹窗的 24dp 对齐 */
+        val xxl: Dp = 24.dp
     }
 
     /**
@@ -45,6 +48,9 @@ object MaaDesignTokens {
 
         /** 单选标记的圈 */
         val marker: Dp = 2.dp
+
+        /** 与 [IconSize.sm] 同大的行内转圈；M3 默认 4dp 在这个尺寸下糊成一团 */
+        val spinner: Dp = 2.dp
     }
 
     /**
@@ -60,6 +66,12 @@ object MaaDesignTokens {
 
         /** IconButton 与按钮前置图标的标准档 */
         val md: Dp = 20.dp
+
+        /** 顶替勾选框的圆形标记：圆要比 18dp 的方框大一圈，看着才一样大 */
+        val checkboxMark: Dp = 24.dp
+
+        /** 设置列表行首的单色图标（对齐 MaaMeow 的 SettingIcon）：比按钮图标大一圈，单独一列时才压得住标题 */
+        val rowLeading: Dp = 22.dp
 
         /** 卡片内的占位插画 */
         val lg: Dp = 32.dp
@@ -81,6 +93,14 @@ object MaaDesignTokens {
     object RowHeight {
         /** 尾部挂 TextButton 的紧凑信息行：M3 按钮最小高 40dp，连着摞几行太散 */
         val compact: Dp = 32.dp
+
+        /** 设置列表的一行：标准行档（§2），开关、箭头、纯文字几种行尾放在一起高度齐 */
+        val setting: Dp = 56.dp
+    }
+
+    /** 按钮高度；首页服务操作那排主按钮的大号档，对齐 MaaMeow 的 52dp */
+    object ButtonHeight {
+        val prominent: Dp = 52.dp
     }
 
     /** 图标外面那层圆或圆角方容器；内部图标仍取 [IconSize] */
@@ -93,6 +113,9 @@ object MaaDesignTokens {
 
         /** 行首的主图标底 */
         val md: Dp = 32.dp
+
+        /** 行内图标按钮的可视区，与 M3 IconButton 一致 */
+        val lg: Dp = 40.dp
     }
 
     /**
@@ -119,6 +142,32 @@ object MaaDesignTokens {
     object Sheet {
         /** 全部 modal sheet 统一固定高度：屏幕的 3/4 */
         const val heightFraction = 0.75f
+    }
+
+    /**
+     * 前台悬浮窗专用密度；对齐 MaaMeow ExpandedControlPanel（12 外框、4/6 行垫、36 底栏）
+     * 再收一档：窗是屏宽 85% × 屏高 60%，任务页那套 40dp 按钮和内容卡会把左栏撑满
+     */
+    object Overlay {
+        val pad: Dp = 8.dp
+        val gap: Dp = 6.dp
+        val row: Dp = 28.dp
+        val bar: Dp = 32.dp
+        val iconHit: Dp = 24.dp
+
+        /**
+         * M3 Checkbox 画布 20 + 两侧 2 padding；再小会溢出贴上同行文字
+         */
+        val checkbox: Dp = 24.dp
+
+        val field: Dp = 32.dp
+        val leftMax: Dp = 156.dp
+
+        /** 相对 M3 Switch 轨道 52×32，压进 overlay 行高 */
+        const val switchScale = 0.7f
+
+        val switchTrackWidth: Dp = 52.dp
+        val switchTrackHeight: Dp = 32.dp
     }
 }
 

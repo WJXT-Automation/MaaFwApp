@@ -20,6 +20,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -36,6 +38,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import com.aliothmoon.maafw.R
 import com.aliothmoon.maafw.domain.OptionValue
 import com.aliothmoon.maafw.domain.ResolvedConfiguredTask
@@ -43,6 +46,7 @@ import com.aliothmoon.maafw.domain.TaskCatalogGroup
 import com.aliothmoon.maafw.domain.TaskCatalogItem
 import com.aliothmoon.maafw.i18n.asString
 import com.aliothmoon.maafw.theme.MaaDesignTokens
+import com.aliothmoon.maafw.theme.MaaIcons
 import com.aliothmoon.maafw.theme.MaaTheme
 import com.aliothmoon.maafw.theme.MaaTone
 import com.aliothmoon.maafw.ui.components.MaaButton
@@ -55,6 +59,9 @@ import com.aliothmoon.maafw.ui.components.MaaMarkdown
 import com.aliothmoon.maafw.ui.components.MaaModalSheet
 import com.aliothmoon.maafw.ui.components.MaaPiIcon
 import com.aliothmoon.maafw.ui.components.MaaSheetHeader
+import com.aliothmoon.maafw.ui.components.MaaSkipReason
+import com.aliothmoon.maafw.ui.components.horizontalBleed
+import com.aliothmoon.maafw.ui.components.maaVerticalScrollbar
 import com.aliothmoon.maafw.ui.i18n.asUiText
 import com.aliothmoon.maafw.ui.options.OptionEditorList
 
@@ -69,13 +76,33 @@ fun AddTasksSheet(
     onConfirm: (List<String>) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    // 有序 draft；同 taskName 跨分组共享选中态
+    MaaModalSheet(onDismiss = onDismiss) { sheetModifier ->
+        AddTasksContent(
+            catalog = catalog,
+            locked = locked,
+            onConfirm = onConfirm,
+            onClose = onDismiss,
+            modifier = sheetModifier,
+        )
+    }
+}
+
+/**
+ * 添加任务的正文；任务页 sheet 用。悬浮窗有自己的紧凑目录，不走这里
+ */
+@Composable
+internal fun AddTasksContent(
+    catalog: List<TaskCatalogGroup>,
+    locked: Boolean,
+    onConfirm: (List<String>) -> Unit,
+    modifier: Modifier = Modifier,
+    onClose: (() -> Unit)? = null,
+) {
     val selected = remember(catalog) { mutableStateListOf<String>() }
     var query by rememberSaveable { mutableStateOf("") }
     var selectedGroupName by rememberSaveable(catalog) {
         mutableStateOf(catalog.firstOrNull()?.groupName.orEmpty())
     }
-    // 色调按完整目录固定，搜索过滤时不跳色
     val accents = MaaTheme.palette.accents
     val toneByGroup = remember(catalog, accents) {
         catalog.mapIndexed { index, group -> group.groupName to accents[index % accents.size] }.toMap()
@@ -96,13 +123,14 @@ fun AddTasksSheet(
         }
     }
 
-    MaaModalSheet(onDismiss = onDismiss) { sheetModifier ->
-        Column(
-            modifier = sheetModifier,
-            verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
-        ) {
-            MaaSheetHeader(title = stringResource(R.string.tasks_add_task), onClose = onDismiss)
-            OutlinedTextField(
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
+    ) {
+        if (onClose != null) {
+            MaaSheetHeader(title = stringResource(R.string.tasks_add_task), onClose = onClose)
+        }
+        OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
                 placeholder = { Text(stringResource(R.string.tasks_search_placeholder)) },
@@ -154,7 +182,7 @@ fun AddTasksSheet(
                             CatalogRow(
                                 item = item,
                                 checked = item.taskName in selected,
-                                enabled = !locked,
+                                enabled = !locked && !item.unsupported,
                                 onCheckedChange = { toggleTask(item.taskName, it) },
                             )
                         }
@@ -182,7 +210,7 @@ fun AddTasksSheet(
                             CatalogRow(
                                 item = item,
                                 checked = item.taskName in selected,
-                                enabled = !locked,
+                                enabled = !locked && !item.unsupported,
                                 onCheckedChange = { toggleTask(item.taskName, it) },
                             )
                         }
@@ -204,9 +232,7 @@ fun AddTasksSheet(
                     },
                 )
             }
-        }
     }
-
 }
 
 @Composable
@@ -299,15 +325,7 @@ private fun CatalogRow(
             } else {
                 null
             },
-            belowLabel = item.unavailableReason?.let { reason ->
-                {
-                    Text(
-                        text = reason.asString(),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
-            },
+            belowLabel = item.unavailableReason?.let { reason -> { MaaSkipReason(reason.asString()) } },
         )
         if (hasDescription) {
             ExpandableTipContent(visible = expanded) {
@@ -326,37 +344,106 @@ fun TaskOptionSheet(
     locked: Boolean,
     onSetOption: (String, OptionValue) -> Unit,
     onDismiss: () -> Unit,
+    /** 「从此处运行」：只跑这一条及其后的任务；不可起跑或这条没勾选时置灰 */
+    canRunFromHere: Boolean,
+    onRunFromHere: () -> Unit,
+    /** 前台模式灰显但仍可点，对齐启停条：点了由 SessionViewModel 拦下并给提示 */
+    foregroundBlocked: Boolean = false,
 ) {
     MaaModalSheet(onDismiss = onDismiss) { sheetModifier ->
+        Column(modifier = sheetModifier) {
+            TaskOptionContent(
+                task = task,
+                locked = locked,
+                onSetOption = onSetOption,
+                onClose = onDismiss,
+                modifier = Modifier.weight(1f),
+            )
+            HorizontalDivider(
+                thickness = MaaDesignTokens.Separator.thickness,
+                color = MaterialTheme.colorScheme.outline,
+            )
+            MaaButton(
+                onClick = onRunFromHere,
+                enabled = canRunFromHere,
+                colors = if (foregroundBlocked) {
+                    ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f),
+                        contentColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
+                    )
+                } else {
+                    ButtonDefaults.buttonColors()
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(
+                        top = MaaDesignTokens.Spacing.md,
+                        bottom = MaaDesignTokens.Spacing.lg,
+                    ),
+            ) {
+                Icon(
+                    imageVector = MaaIcons.Play,
+                    contentDescription = null,
+                    modifier = Modifier.size(MaaDesignTokens.IconSize.md),
+                )
+                Spacer(Modifier.width(MaaDesignTokens.Spacing.xs))
+                Text(stringResource(R.string.tasks_run_from_here))
+            }
+        }
+    }
+}
+
+@Composable
+internal fun TaskOptionContent(
+    task: ResolvedConfiguredTask,
+    locked: Boolean,
+    onSetOption: (String, OptionValue) -> Unit,
+    modifier: Modifier = Modifier,
+    onClose: (() -> Unit)? = null,
+) {
+    val scrollState = rememberScrollState()
+    // MaaModalSheet 外层有 Spacing.lg 水平边距：外扩后再把内容 pad 回来，滚动条落在右侧留白槽里不压卡片描边
+    val horizontalBleed = if (onClose != null) MaaDesignTokens.Spacing.lg else 0.dp
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
+    ) {
+        if (onClose != null) {
+            MaaSheetHeader(title = task.label, onClose = onClose)
+        } else {
+            Text(text = task.label, style = MaterialTheme.typography.titleMedium)
+        }
         Column(
-            modifier = sheetModifier.padding(bottom = MaaDesignTokens.Spacing.xl),
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .horizontalBleed(horizontalBleed)
+                .maaVerticalScrollbar(scrollState)
+                .verticalScroll(scrollState)
+                .padding(horizontal = horizontalBleed)
+                .padding(bottom = MaaDesignTokens.Spacing.md),
             verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
         ) {
-            MaaSheetHeader(title = task.label, onClose = onDismiss)
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
-            ) {
-                OptionEditorList(
-                    options = task.options,
-                    locked = locked,
-                    onSetOption = onSetOption,
-                    carded = true,
-                )
-                task.description?.takeIf { it.isNotBlank() }?.let { description ->
-                    MaaCard(title = stringResource(R.string.tasks_description_title)) {
-                        MaaDescriptionPanel {
-                            MaaMarkdown(
-                                text = description,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            )
-                        }
+            task.description?.takeIf { it.isNotBlank() }?.let { description ->
+                MaaCard(
+                    title = stringResource(R.string.tasks_description_title),
+                    collapsible = true,
+                    initiallyExpanded = false,
+                ) {
+                    MaaDescriptionPanel {
+                        MaaMarkdown(
+                            text = description,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
                     }
                 }
             }
+            OptionEditorList(
+                options = task.options,
+                locked = locked,
+                onSetOption = onSetOption,
+                carded = true,
+            )
         }
     }
 }

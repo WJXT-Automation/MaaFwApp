@@ -44,7 +44,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 CORE_REPO = "Aliothmoon/MaaAgentCoreAndroid"
-CORE_TAG = "3.13.15-maafw5.12.3"
+CORE_TAG = "3.13.15-maafw5.13.0"
 CORE_PY = "3.13.15"
 CORE_URL = "https://github.com/{repo}/releases/download/{tag}/{asset}"
 CORE_MANIFEST = "agent-core.json"
@@ -217,10 +217,12 @@ def requirement_name(spec: str) -> str:
 def fetch_core(abi: str, repo: str, tag: str, core_python: str, work: Path) -> Path:
     """下载并解包内核，两步都以 .maafw 里已有的产物为准，不重复拉"""
     asset = f"agent-core-{core_python}-{abi}.tar.gz"
-    archive = work / asset
+    # 资产名只带 CPython 版本，换 maafw 版本时同名；缓存不按 tag 分目录会把旧内核当新的用
+    archive = work / "download" / tag / asset
     if not archive.is_file() or archive.stat().st_size == 0:
         url = CORE_URL.format(repo=repo, tag=tag, asset=asset)
         log(f"download {url}")
+        archive.parent.mkdir(parents=True, exist_ok=True)
         part = archive.with_suffix(archive.suffix + ".part")
         with urllib.request.urlopen(url, timeout=120) as response, part.open("wb") as sink:
             shutil.copyfileobj(response, sink)
@@ -230,7 +232,7 @@ def fetch_core(abi: str, repo: str, tag: str, core_python: str, work: Path) -> P
 
     # 归档里就是 <abi>/bundle/，各 ABI 天然不撞；重解时只清自己那棵，
     # 清整个 core-<tag> 会把同目录下另一个 ABI 一起端了
-    extracted = work / f"core-{tag}"
+    extracted = work / f"core-{tag}-{core_python}"
     bundle = extracted / abi / "bundle"
     if not (bundle / CORE_MANIFEST).is_file():
         rmtree(bundle.parent)
@@ -409,9 +411,6 @@ def pip_install(
         "--python-version", ".".join(manifest["python"].split(".")[:2]),
         "--implementation", "cp",
         "--abi", manifest["pyAbiTag"],
-        # Some Android extension wheels use CPython's stable ABI (for example
-        # cp37-abi3) and remain compatible with newer cores such as cp313.
-        "--abi", "abi3",
     ]
     for api in manifest["wheelApis"]:
         command += ["--platform", f"android_{api}_{manifest['wheelAbi']}"]

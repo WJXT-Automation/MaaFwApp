@@ -17,13 +17,14 @@ val overlayModule = module {
             appSettings = get(),
             borderOverlayManager = get(),
             viewModelOwner = get(),
+            sessionViewModel = get(),
         )
     }
 
     single {
         ScreenSaverOverlayManager(
             context = androidContext(),
-            runnerPort = get(),
+            focusDispatcher = get(),
             appSettings = get(),
         )
     }

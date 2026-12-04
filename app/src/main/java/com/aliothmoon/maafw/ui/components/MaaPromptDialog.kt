@@ -1,14 +1,22 @@
 package com.aliothmoon.maafw.ui.components
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.window.DialogProperties
+import com.aliothmoon.maafw.theme.MaaDesignTokens
+import com.aliothmoon.maafw.theme.OpaqueTheme
 
 /**
  * 三按钮提示弹窗：确认 / 中间出口 / 关闭
@@ -28,30 +36,48 @@ fun MaaPromptDialog(
     neutralText: String? = null,
     onNeutralClick: () -> Unit = {},
     dismissOnOutsideClick: Boolean = false,
+    // null 走默认槽位色；语义色（error/primary）由调用方给
+    iconTint: Color? = null,
+    titleColor: Color? = null,
 ) {
-    AlertDialog(
-        onDismissRequest = { if (dismissOnOutsideClick) onDismissRequest() },
-        properties = DialogProperties(
-            dismissOnBackPress = dismissOnOutsideClick,
-            dismissOnClickOutside = dismissOnOutsideClick,
-        ),
-        icon = { Icon(imageVector = icon, contentDescription = null) },
-        title = { Text(title) },
-        text = { Text(message, style = MaterialTheme.typography.bodyMedium) },
-        confirmButton = {
-            TextButton(onClick = onConfirm) { Text(confirmText) }
-        },
-        dismissButton = {
-            if (neutralText != null || dismissText != null) {
-                Row {
-                    neutralText?.let {
-                        TextButton(onClick = onNeutralClick) { Text(it) }
-                    }
-                    dismissText?.let {
-                        TextButton(onClick = onDismissRequest) { Text(it) }
+    OpaqueTheme {
+        AlertDialog(
+            onDismissRequest = { if (dismissOnOutsideClick) onDismissRequest() },
+            properties = DialogProperties(
+                dismissOnBackPress = dismissOnOutsideClick,
+                dismissOnClickOutside = dismissOnOutsideClick,
+            ),
+            title = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(MaaDesignTokens.Spacing.sm),
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = iconTint ?: Color.Unspecified,
+                        modifier = Modifier.size(MaaDesignTokens.IconSize.md),
+                    )
+                    Text(title, color = titleColor ?: Color.Unspecified)
+                }
+            },
+            text = { Text(message, style = MaterialTheme.typography.bodyLarge) },
+            confirmButton = {
+                TextButton(onClick = onConfirm) { Text(confirmText) }
+            },
+            dismissButton = {
+                if (neutralText != null || dismissText != null) {
+                    Row {
+                        neutralText?.let {
+                            TextButton(onClick = onNeutralClick) { Text(it) }
+                        }
+                        dismissText?.let {
+                            TextButton(onClick = onDismissRequest) { Text(it) }
+                        }
                     }
                 }
-            }
-        },
-    )
+            },
+        )
+    }
 }

@@ -38,18 +38,22 @@ fun MaaChoiceChip(
     leading: (@Composable () -> Unit)? = null,
     role: Role? = null,
 ) {
+    // 点击修饰符在 Surface 的形状裁剪之外，按下高亮要按同一形状画，否则四角露出方块
+    val shape = RoundedCornerShape(MaaTheme.style.radii.button)
     val interactionModifier = if (role == null) {
-        Modifier.maaClickable(enabled = enabled, onClick = onClick)
+        Modifier.maaClickable(enabled = enabled, shape = shape, onClick = onClick)
     } else {
         Modifier.selectable(
             selected = selected,
             enabled = enabled,
             role = role,
+            interactionSource = null,
+            indication = MaaPressIndication(shape),
             onClick = onClick,
         )
     }
     Surface(
-        shape = RoundedCornerShape(MaaTheme.style.radii.button),
+        shape = shape,
         color = if (selected) {
             MaterialTheme.colorScheme.primaryContainer
         } else {
@@ -131,6 +135,8 @@ fun <T> MaaSingleChoiceFlow(
     onSelect: (T) -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    /** 逐项的前置预览（色点、图标），传给 [MaaChoiceChip] 的 leading */
+    leading: (@Composable (T) -> Unit)? = null,
 ) {
     FlowRow(
         modifier = modifier
@@ -146,6 +152,7 @@ fun <T> MaaSingleChoiceFlow(
                 enabled = enabled,
                 role = Role.RadioButton,
                 onClick = { onSelect(value) },
+                leading = leading?.let { slot -> { slot(value) } },
             )
         }
     }
