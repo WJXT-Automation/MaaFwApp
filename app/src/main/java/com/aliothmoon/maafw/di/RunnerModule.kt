@@ -23,12 +23,14 @@ import com.aliothmoon.maafw.runner.DisplayHazardPrecheck
 import com.aliothmoon.maafw.runner.DisplayHazardProbe
 import com.aliothmoon.maafw.runner.FocusContentResolver
 import com.aliothmoon.maafw.runner.FocusDispatcher
+import com.aliothmoon.maafw.runner.ForegroundRunHandoff
 import com.aliothmoon.maafw.runner.GameFpsHook
 import com.aliothmoon.maafw.runner.GameFpsWatcher
 import com.aliothmoon.maafw.runner.RemoteGameFpsReader
 import com.aliothmoon.maafw.telemetry.TelemetryController
 import com.aliothmoon.maafw.telemetry.TelemetryHook
 import com.aliothmoon.maafw.runner.ForegroundModePrecheck
+import com.aliothmoon.maafw.runner.ForegroundScheduleHook
 import com.aliothmoon.maafw.runner.PrivilegedAccessPrecheck
 import com.aliothmoon.maafw.runner.PrivilegedConnectHook
 import com.aliothmoon.maafw.runner.OverlayClearHook
@@ -81,6 +83,7 @@ val runnerModule = module {
             scope = get(named<AppCoroutineScope>()),
             servicePort = get(),
             textInputSink = { get<AccessibilityTextInputSink>() },
+            beforePrimaryCapture = ForegroundRunHandoff::yieldScreen,
         )
     }
 
@@ -217,7 +220,11 @@ val runnerModule = module {
                 CountdownHook,
                 AppBlacklistHook(blacklist, afterCountdown = true),
                 // 调用时才取：OverlayController 经 SessionViewModel 依赖 RunLauncher，构造期取会成环
-                OverlayClearHook { get<OverlayController>().awaitPanelCleared() },
+                OverlayClearHook(
+                    hideForSchedule = { get<OverlayController>().hideForScheduledRun() },
+                    awaitCleared = { get<OverlayController>().awaitPanelCleared() },
+                ),
+                ForegroundScheduleHook(get()),
                 KeepAliveHook(get()),
                 ScreenPowerOffHook(get()),
                 GameFpsHook(get()),

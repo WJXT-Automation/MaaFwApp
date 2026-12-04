@@ -875,9 +875,9 @@ class SessionViewModelTest {
         )
     }
 
-    /** 应用内前台 Start 拦在 VM；长延时 stub 保证漏拦会离开 Idle */
+    /** 应用内前台启动也要进入运行器；窗口移交由实际 RunnerPort 负责。 */
     @Test
-    fun `start in foreground mode is blocked before reaching the launcher`() = runTest(mainDispatcher) {
+    fun `start in foreground mode reaches the launcher`() = runTest(mainDispatcher) {
         val settings = FakeAppSettingsGateway().apply { runMode.value = RunMode.FOREGROUND }
         val runner = StubRunnerPort(
             scope = backgroundScope,
@@ -892,13 +892,13 @@ class SessionViewModelTest {
         vm.onIntent(SessionIntent.Start())
         advanceUntilIdle()
 
-        assertTrue(
+        assertFalse(
             effects.any {
                 it is SessionEffect.ShowMessage &&
                     it.message.isResource(R.string.runner_foreground_blocked)
             },
         )
-        assertEquals(RunnerPhase.Idle, runner.state.value.phase)
+        assertTrue(runner.state.value.phase.isBusy)
     }
 
     @Test

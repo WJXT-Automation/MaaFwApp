@@ -110,6 +110,13 @@ class RunForegroundService : Service() {
         if (!startAsForeground(buildNotification(snapshot, recorder.liveUpdateStatus.value))) {
             return START_NOT_STICKY
         }
+        if (intent?.action == ACTION_STOP_RUN && snapshot.phase.isBusy &&
+            snapshot.activeExecution?.executionId == intent.getStringExtra(EXTRA_EXECUTION_ID)) {
+            val requestedId = intent.getStringExtra(EXTRA_EXECUTION_ID)
+            serviceScope.launch {
+                if (runnerPort.state.value.activeExecution?.executionId == requestedId) runnerPort.stop()
+            }
+        }
         if (!snapshot.phase.isBusy) {
             stopNow()
         } else {
@@ -285,7 +292,8 @@ class RunForegroundService : Service() {
         val backend = effectiveBackend()
         val firstFloat = backend == LiveBackend.HYPER_ISLAND && !islandFloated
         if (firstFloat) islandFloated = true
-        return notificationFactory.build(content, backend, NOTIFICATION_ID, firstFloat)
+        return notificationFactory.build(content, backend, NOTIFICATION_ID, firstFloat,
+            stopExecutionId = state.activeExecution?.executionId?.takeIf { state.phase.isBusy })
     }
 
     /** 通知权限被拒时 notify/cancel 会抛 SecurityException，不能让它掀翻 FGS 主线程 */
@@ -310,6 +318,8 @@ class RunForegroundService : Service() {
     }
 
     companion object {
+        const val ACTION_STOP_RUN = "com.aliothmoon.maafw.STOP_RUN"
+        const val EXTRA_EXECUTION_ID = "execution_id"
         private const val NOTIFICATION_ID = 1001
         private const val MIN_UPDATE_INTERVAL_MS = 1_000L
 

@@ -343,6 +343,8 @@ object RemoteServiceManager : PrivilegedServicePort {
         }
     }
 
+    override fun unbindIfCurrent(service: RemoteService) = unbindIf(service.asBinder())
+
     // 线程栈只进 service_boot_debug.log，不发 PI 作者的 Sentry。调用方走了就没人要这个结论，判卡时已经记过
     override suspend fun <R> callOrRestart(
         service: RemoteService,

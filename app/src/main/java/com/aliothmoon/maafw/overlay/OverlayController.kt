@@ -78,6 +78,7 @@ class OverlayController(
 
     private var currentMode: OverlayControlMode = OverlayControlMode.FLOAT_BALL
     private var phaseJob: Job? = null
+    private var scheduledRun = false
 
     @Volatile
     private var panelHiddenAtMs = 0L
@@ -293,6 +294,7 @@ class OverlayController(
 
     /** 由 UI 显式开启；不自动开是因为悬浮窗要盖住别人的画面，得用户点头 */
     fun show() {
+        if (scheduledRun) return
         if (appSettings.runMode.value != RunMode.FOREGROUND) {
             Timber.w("Not in foreground mode; ignoring control overlay show request")
             return
@@ -321,6 +323,7 @@ class OverlayController(
     }
 
     private fun showPanel() {
+        if (scheduledRun) return
         viewModelOwner.start()
         FloatingX.controlOrNull(PANEL_TAG)?.show()
     }
@@ -348,6 +351,26 @@ class OverlayController(
         }
         val remaining = PANEL_CLEAR_SETTLE_MS - (SystemClock.uptimeMillis() - hiddenAt)
         if (remaining > 0) delay(remaining)
+    }
+
+    /** 前台定时整轮隐藏控制层，防止悬浮球截获游戏点击；停止入口留在通知栏。 */
+    suspend fun hideForScheduledRun(): com.aliothmoon.maafw.runner.Release = withContext(Dispatchers.Main) {
+        val restore = _isActive.value
+        scheduledRun = true
+        try {
+            hideAll()
+            delay(PANEL_CLEAR_SETTLE_MS)
+        } catch (error: Throwable) {
+            scheduledRun = false
+            if (restore) show()
+            throw error
+        }
+        com.aliothmoon.maafw.runner.Release {
+            withContext(Dispatchers.Main) {
+                scheduledRun = false
+                if (restore && !runnerPort.state.value.phase.isBusy) show()
+            }
+        }
     }
 
     private fun showBall() = FloatingX.controlOrNull(BALL_TAG)?.show()

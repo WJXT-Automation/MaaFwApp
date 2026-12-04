@@ -214,4 +214,7 @@ interface RemoteService {
      * 超级岛的云端鉴权断网即放行，运行通知选「超级岛」时在进度通知期间断开它
      */
     boolean setPackageNetworkingEnabled(String packageName, boolean enabled) = 84;
+
+    /** 前台定时启动目标应用，使用主屏，不强停已有游戏进程。 */
+    boolean launchForegroundApp(String packageName) = 94;
 }

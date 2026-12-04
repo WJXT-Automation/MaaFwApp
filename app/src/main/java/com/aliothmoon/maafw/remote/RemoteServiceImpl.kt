@@ -380,6 +380,10 @@ class RemoteServiceImpl : RemoteService.Stub() {
 
     override fun getVisiblePackages(displayId: Int): List<String>? = ActivityUtils.visiblePackages(displayId)
 
+    override fun launchForegroundApp(packageName: String): Boolean =
+        ActivityUtils.startApp(packageName, android.view.Display.DEFAULT_DISPLAY,
+            forceStop = false, excludeFromRecents = false)
+
     /**
      * 改主屏分辨率会把整个系统的 UI 重排一遍，失败要报出去而不是吞掉——
      * 用户看到「已修改」却什么都没变，只会以为是自己屏幕不支持

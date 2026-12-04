@@ -33,6 +33,9 @@ interface PiPackage {
 
     /** 出包时记下的整份归档 CRC；解包出错时拿它判是不是包本身坏了，拿不到就是 null */
     fun archiveCrc(): Long? = null
+
+    /** 构建时生成的内容指纹；同一 versionCode 覆盖安装也应更新资源。 */
+    fun fingerprint(): String? = null
 }
 
 /** zip-slip / 缺根文件：解包失败，由 [PiInstallCoordinator] 收成 Failed */
@@ -74,6 +77,12 @@ class AssetPiPackage(context: Context) : PiPackage {
         Timber.w(e, "Cannot read the PI archive CRC from %s", apkPath)
         null
     }
+
+    override fun fingerprint(): String? = try {
+        assets.open("pi.fingerprint").bufferedReader().use { it.readText().trim().ifEmpty { null } }
+    } catch (_: FileNotFoundException) {
+        null
+    }
 }
 
 /**
@@ -101,7 +110,10 @@ class PiInstaller(
     /** 配方的 `logs.include`，相对 PI 根的 glob；升级时按它清掉过期的 agent 日志 */
     private val logInclude: List<String> = emptyList(),
     private val now: () -> Long = System::currentTimeMillis,
+    private val contentFingerprint: String? = pkg.fingerprint(),
 ) {
+
+    private val installMarker = contentFingerprint?.let { "$versionCode:$it" } ?: versionCode.toString()
 
     /**
      * 已解包的 PI 根目录，本身不解包
@@ -141,7 +153,7 @@ class PiInstaller(
 
     private fun isCurrentInstall(base: File, target: File): Boolean {
         val marker = File(base, PI_MARKER_NAME)
-        return target.isDirectory && marker.isFile && marker.readText().trim() == versionCode.toString()
+        return target.isDirectory && marker.isFile && marker.readText().trim() == installMarker
     }
 
     private fun install(base: File, onProgress: PiUnpackProgress, wipe: Boolean): File {
@@ -165,7 +177,7 @@ class PiInstaller(
         val roots = unpack(target, onProgress)
         ensureNoMedia(base)
         rootsFile.writeText(roots.joinToString("\n"))
-        marker.writeText(versionCode.toString())
+        marker.writeText(installMarker)
         return target
     }
 

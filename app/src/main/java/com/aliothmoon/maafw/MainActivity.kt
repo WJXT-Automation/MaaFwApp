@@ -17,6 +17,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import com.aliothmoon.maafw.settings.AppSettingsManager
+import com.aliothmoon.maafw.runner.ForegroundRunHandoff
 import com.aliothmoon.maafw.theme.ProvideUiScale
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.aliothmoon.maafw.ui.AppRoot
@@ -40,6 +41,7 @@ class MainActivity : AppCompatActivity(), PipHost {
         val splash = installSplashScreen()
         splash.setKeepOnScreenCondition { !appSettings.loaded.value }
         super.onCreate(savedInstanceState)
+        ForegroundRunHandoff.attach(this)
         // appcompat 在 attachBaseContext 里已读回存的语言
         AppLocales.backupFromAndroidx()
         AppLocales.syncApplicationResources(this)
@@ -55,6 +57,11 @@ class MainActivity : AppCompatActivity(), PipHost {
                 }
             }
         }
+    }
+
+    override fun onDestroy() {
+        ForegroundRunHandoff.detach(this)
+        super.onDestroy()
     }
 
     override fun onUserLeaveHint() {

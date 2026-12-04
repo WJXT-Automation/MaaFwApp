@@ -15,6 +15,7 @@ import androidx.core.graphics.drawable.IconCompat
 import androidx.core.graphics.drawable.toBitmap
 import com.aliothmoon.maafw.MainActivity
 import com.aliothmoon.maafw.R
+import com.aliothmoon.maafw.service.RunForegroundService
 import com.aliothmoon.maafw.notification.RunProgressSnapshots
 import com.aliothmoon.maafw.notification.canRequestPromotedOngoing
 import com.aliothmoon.maafw.settings.AppSettingsManager
@@ -118,6 +119,7 @@ class RunNotificationFactory(
         backend: LiveBackend,
         notifyId: Int,
         firstFloat: Boolean = false,
+        stopExecutionId: String? = null,
     ): Notification {
         ensureChannels()
         val style = appSettings.liveStyle.value
@@ -137,6 +139,16 @@ class RunNotificationFactory(
             // ProgressStyle 只在 36+ 生效；经典模板仍靠 setProgress，否则 9–15 没有条子
             .setProgress(RunProgressSnapshots.PROGRESS_MAX, content.progress, content.indeterminate)
         content.timeoutMs?.let(builder::setTimeoutAfter)
+        stopExecutionId?.let { executionId ->
+            val stop = Intent(appContext, RunForegroundService::class.java).apply {
+                action = RunForegroundService.ACTION_STOP_RUN
+                putExtra(RunForegroundService.EXTRA_EXECUTION_ID, executionId)
+                data = android.net.Uri.parse("maafw://stop/$executionId")
+            }
+            builder.addAction(0, appContext.getString(R.string.notification_stop_run),
+                PendingIntent.getService(appContext, notifyId, stop,
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+        }
         if (island) {
             builder.setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             // 岛上状态栏图标跟随设置，实时更新与标准通知栏保持原来的小图标

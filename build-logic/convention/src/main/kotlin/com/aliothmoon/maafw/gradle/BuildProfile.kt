@@ -56,7 +56,7 @@ private val descriptorJson = Json { prettyPrint = true }
  */
 /**
  * One background virtual display option; the app turns the list into ResolutionPresets
- * Landscape only: MaaFramework pipelines and the games they drive are all authored against landscape frames
+ * Portrait and landscape resources use their authored frame orientation.
  */
 internal data class ResolutionPresetSpec(
     val label: String,
@@ -138,7 +138,7 @@ internal fun Project.buildProfile(): BuildProfile {
         .getOrElse { throw IllegalStateException("invalid profile ${file.absolutePath}: ${it.message}", it) }
 }
 
-private fun File.readProfile(): BuildProfile {
+internal fun File.readProfile(): BuildProfile {
     val loaded = Load(LoadSettings.builder().build()).loadFromString(readText())
     val root = loaded as? Map<*, *>
         ?: throw IllegalStateException("the top level of a profile must be a mapping")
@@ -205,9 +205,8 @@ private fun Map<*, *>.toResolutionPreset(): ResolutionPresetSpec {
     val width = int("width")
     val height = int("height")
     val dpi = int("dpi")
-    require(width > height) { "display.presets[] must be landscape, got ${width}x$height" }
     require(dpi in PRESET_DPI_RANGE) { "display.presets[].dpi must be within $PRESET_DPI_RANGE, got $dpi" }
-    val label = text("label") ?: "${height}P"
+    val label = text("label") ?: "${minOf(width, height)}P"
     // The label is one field of a pipe separated BuildConfig string literal
     require(label.none { it == '"' || it == '|' || it.code == 92 || it.isISOControl() }) {
         "display.presets[].label must not contain quotes, pipes, backslashes or control characters: $label"

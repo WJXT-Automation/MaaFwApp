@@ -29,6 +29,8 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -103,6 +105,8 @@ class MaaFrameworkRunnerPortTest {
         saveOnError: () -> Boolean = { true },
         resolutionPreset: () -> ResolutionPreset = { ResolutionPresets.builtIn.first() },
         debugMode: () -> Boolean = { false },
+        runMode: () -> RunMode = { RunMode.BACKGROUND },
+        beforePrimaryCapture: suspend () -> Unit = {},
     ): Pair<MaaFrameworkRunnerPort, FakePrivilegedServicePort> {
         val installer = mockk<PiInstaller>()
         every { installer.installedDir() } returns temp.newFolder("pi")
@@ -110,17 +114,53 @@ class MaaFrameworkRunnerPortTest {
             installer = installer,
             apkPath = "/apk",
             nativeLibraryDir = "/lib",
-            runMode = { RunMode.BACKGROUND },
+            runMode = runMode,
             resolutionPreset = resolutionPreset,
             debugMode = debugMode,
             saveOnError = saveOnError,
             scope = scope.backgroundScope,
             servicePort = servicePort,
             textInputSink = { textInputSink },
+            beforePrimaryCapture = beforePrimaryCapture,
         )
         // JVM 单测构造不了 AIDL Stub；本文件只测 phase，不测回调转发
         runner.bindRunnerCallback = { _, _ -> }
         return runner to servicePort
+    }
+
+    @Test
+    fun `foreground yields assistant before capture without configuring a virtual resolution`() = runTest(dispatcher) {
+        val events = mutableListOf<String>()
+        val service = object : FakePrivilegedService() {
+            override fun startVirtualDisplay(): Int {
+                events += "capture"
+                return 0
+            }
+        }
+        val (runner, _) = port(this, service, runMode = { RunMode.FOREGROUND }, beforePrimaryCapture = { events += "yield" })
+
+        assertEquals(RunnerCommandResult.Accepted, runner.start(plan(), "primary"))
+        assertEquals(listOf("yield", "capture"), events)
+        assertEquals(null, service.lastVirtualDisplayResolution)
+    }
+
+    @Test
+    fun `background does not hide the assistant`() = runTest(dispatcher) {
+        var yielded = false
+        val (runner, _) = port(this, beforePrimaryCapture = { yielded = true })
+
+        assertEquals(RunnerCommandResult.Accepted, runner.start(plan(), "background"))
+        assertFalse(yielded)
+    }
+
+    @Test
+    fun `failed foreground handoff does not dispatch game tasks`() = runTest(dispatcher) {
+        val service = FakePrivilegedService()
+        val (runner, _) = port(this, service, runMode = { RunMode.FOREGROUND }, beforePrimaryCapture = { error("still visible") })
+
+        assertTrue(runner.start(plan(), "blocked") is RunnerCommandResult.Rejected)
+        assertEquals(null, service.lastRunPlanJson)
+        assertEquals(RunnerPhase.Idle, runner.state.value.phase)
     }
 
     @Test
@@ -146,6 +186,116 @@ class MaaFrameworkRunnerPortTest {
     }
 
     @Test
+    fun `a stop that never finishes resets only its execution service`() = runTest(dispatcher) {
+        val (runner, servicePort) = port(this)
+        val (_, events) = recordCallbacks(runner)
+        runner.start(plan(), "stuck")
+        assertEquals(RunnerCommandResult.Accepted, runner.stop())
+        runCurrent()
+        advanceTimeBy(15_001)
+        runCurrent()
+
+        assertEquals(1, servicePort.unbindCount)
+        assertEquals(RunnerPhase.Idle, runner.state.value.phase)
+        assertTrue((runner.state.value.latestResult as ExecutionResult.Failed).reason.isResource(R.string.msg_fail_stop_timeout))
+        assertEquals(1, events.count { it.event is RunnerEvent.ExecutionFinished })
+    }
+
+    @Test
+    fun `normal stop leaves the service available for the next run`() = runTest(dispatcher) {
+        val (runner, servicePort) = port(this)
+        val (callbacks, _) = recordCallbacks(runner)
+        runner.start(plan(), "e1")
+        runner.stop()
+        runCurrent()
+        callbacks.single().onFinished(RunOutcome.CANCELLED, null)
+        runner.start(plan(), "e2")
+        advanceTimeBy(20_000)
+        runCurrent()
+
+        assertEquals(0, servicePort.unbindCount)
+        assertEquals("e2", runner.state.value.activeExecution?.executionId)
+        assertEquals(RunnerPhase.Running, runner.state.value.phase)
+    }
+
+    @Test
+    fun `agent crash stops the run and remains a failure when cancellation arrives`() = runTest(dispatcher) {
+        val service = FakePrivilegedService()
+        val (runner, servicePort) = port(this, service)
+        val (callbacks, _) = recordCallbacks(runner)
+        runner.start(plan(), "crashed")
+        callbacks.single().onAgentExited(0, "python", 139, "crash.txt")
+        runCurrent()
+
+        assertEquals(1, service.stopRunCount)
+        assertEquals(RunnerPhase.Stopping, runner.state.value.phase)
+        callbacks.single().onFinished(RunOutcome.CANCELLED, null)
+        assertTrue((runner.state.value.latestResult as ExecutionResult.Failed).reason.isResource(R.string.msg_fail_agent_exited))
+        advanceTimeBy(20_000)
+        runCurrent()
+        assertEquals(0, servicePort.unbindCount)
+    }
+
+    @Test
+    fun `stale agent crash cannot stop the next execution`() = runTest(dispatcher) {
+        val service = FakePrivilegedService()
+        val (runner, _) = port(this, service)
+        val (callbacks, _) = recordCallbacks(runner)
+        runner.start(plan(), "old")
+        callbacks.single().onFinished(RunOutcome.COMPLETED, null)
+        runner.start(plan(), "new")
+        callbacks.first().onAgentExited(0, "python", 139, null)
+        runCurrent()
+
+        assertEquals(0, service.stopRunCount)
+        assertEquals("new", runner.state.value.activeExecution?.executionId)
+        assertEquals(RunnerPhase.Running, runner.state.value.phase)
+    }
+
+    @Test
+    fun `rejected stop is reported and resets the service`() = runTest(dispatcher) {
+        val service = object : FakePrivilegedService() {
+            override fun stopRun(): Boolean = false
+        }
+        val (runner, servicePort) = port(this, service)
+        runner.start(plan(), "e1")
+        assertTrue(runner.stop() is RunnerCommandResult.Rejected)
+        assertEquals(1, servicePort.unbindCount)
+        assertEquals(RunnerPhase.Idle, runner.state.value.phase)
+        assertTrue(runner.state.value.latestResult is ExecutionResult.Failed)
+    }
+
+    @Test
+    fun `blocked stop binder call is bounded and resets the service`() = runTest(dispatcher) {
+        val servicePort = FakePrivilegedServicePort().apply { stuckCall = "stopRun" }
+        val (runner, _) = port(this, servicePort = servicePort)
+        runner.start(plan(), "e1")
+        assertTrue(runner.stop() is RunnerCommandResult.Rejected)
+        assertEquals(1, servicePort.unbindCount)
+        assertEquals(RunnerPhase.Idle, runner.state.value.phase)
+    }
+
+    @Test
+    fun `expired stop during prepare cannot dispatch an orphan run`() = runTest(dispatcher) {
+        val service = FakePrivilegedService()
+        val hold = CompletableDeferred<Unit>()
+        val servicePort = FakePrivilegedServicePort(service).apply { holdUseService = hold }
+        val (runner, _) = port(this, service, servicePort)
+        val started = async { runner.start(plan(), "e1") }
+        runCurrent()
+        runner.stop()
+        runCurrent()
+        advanceTimeBy(15_001)
+        runCurrent()
+        hold.complete(Unit)
+        runCurrent()
+
+        assertTrue(started.await() is RunnerCommandResult.Rejected)
+        assertEquals(null, service.lastRunPlanJson)
+        assertEquals(RunnerPhase.Idle, runner.state.value.phase)
+    }
+
+    @Test
     fun `saveOnError is read per run and pushed to the service`() = runTest(dispatcher) {
         val service = FakePrivilegedService()
         val (runner, _) = port(this, service, saveOnError = { false })
@@ -166,7 +316,7 @@ class MaaFrameworkRunnerPortTest {
         assertEquals(RunnerCommandResult.Accepted, runner.start(plan(), "e1"))
         advanceUntilIdle()
 
-        assertEquals(Triple(1920, 1080, 280), service.lastVirtualDisplayResolution)
+        assertEquals(Triple(1080, 1920, 320), service.lastVirtualDisplayResolution)
     }
 
     /** 卡死的那次调用由 callOrRestart 重启特权进程，这一轮按「无响应」拒绝收尾，不再往下投 startRun */

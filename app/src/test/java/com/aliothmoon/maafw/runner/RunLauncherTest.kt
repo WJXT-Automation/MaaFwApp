@@ -26,6 +26,8 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -222,7 +224,7 @@ class RunLauncherTest {
     }
 
     @Test
-    fun `foreground mode blocks schedule trigger but passes manual`() = runTest(testDispatcher) {
+    fun `foreground schedule without a declared target fails before dispatch`() = runTest(testDispatcher) {
         suspend fun launchIn(mode: RunMode, trigger: RunTrigger = RunTrigger.Manual) = launcher(
             scope = backgroundScope,
             runner = fastStub(backgroundScope),
@@ -230,15 +232,44 @@ class RunLauncherTest {
             runMode = mode,
         ).launch(trigger)
 
-        // 悬浮窗手动开跑是前台模式的正路
+        // 手动启动允许使用当前游戏；定时不能猜测主屏上是什么应用。
         assertEquals(RunLaunchResult.Started, launchIn(RunMode.FOREGROUND))
         assertEquals(RunLaunchResult.Started, launchIn(RunMode.BACKGROUND))
         val blocked = launchIn(RunMode.FOREGROUND, RunTrigger.Schedule("s1")) as RunLaunchResult.Blocked
-        assertTrue(blocked.reason.isResource(R.string.runner_foreground_schedule_blocked))
+        assertTrue(blocked.reason.isResource(R.string.runner_foreground_target_missing))
         assertEquals(BlockSource.Precheck(ForegroundModePrecheck.ID), blocked.source)
     }
 
     /** 确认循环：先问，带着 token 重跑就该放行 */
+    @Test
+    fun `foreground schedule reaches dispatch after wake countdown and target preparation`() = runTest(testDispatcher) {
+        val events = mutableListOf<String>()
+        fun stage(name: String, at: Int) = object : RunEnvHook {
+            override val id = name
+            override val anchor = Anchor.BeforeDispatch
+            override val order = at
+            override val gating = true
+            override suspend fun engage(ctx: RunContext): EngageResult {
+                events += name
+                assertTrue(ctx.trigger is RunTrigger.Schedule)
+                return EngageResult.Skipped()
+            }
+        }
+        val declared = definition.copy(controllers = listOf(ControllerDefinition(raw = buildJsonObject {
+            put("foreground_start_app", "com.fzlbd.xzalg")
+        })))
+        val run = launcher(
+            scope = backgroundScope, runner = fastStub(backgroundScope),
+            project = ProjectState.Ready(declared, emptyList()), runMode = RunMode.FOREGROUND,
+            prechecks = listOf(ForegroundModePrecheck),
+            hooks = listOf(stage("target", HookOrder.OVERLAY_CLEAR + 1),
+                stage("wake", HookOrder.WAKE_UNLOCK), stage("countdown", HookOrder.COUNTDOWN),
+                stage("hide", HookOrder.OVERLAY_CLEAR)),
+        )
+        assertEquals(RunLaunchResult.Started, run.launch(RunTrigger.Schedule("daily")))
+        assertEquals(listOf("wake", "countdown", "hide", "target"), events)
+    }
+
     @Test
     fun `confirmation is asked once and the re-run passes`() = runTest(testDispatcher) {
         val token = ConfirmToken("demo")

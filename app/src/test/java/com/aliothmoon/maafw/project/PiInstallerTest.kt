@@ -83,6 +83,35 @@ class PiInstallerTest {
         assertEquals("12", File(base, PiInstaller.PI_MARKER_NAME).readText())
     }
 
+    @Test
+    fun `same version with a different fingerprint updates resources and preserves agent records`() {
+        val base = temp.newFolder("external")
+        every { AppPaths.ROOT } returns base
+        val first = PiInstaller(MapPiPackage(files), 11, contentFingerprint = "old").ensureInstalled()
+        File(first, "stock-cache.json").writeText("cached account state")
+
+        val updated = files - "tasks/a.json" + ("tasks/b.json" to "{}")
+        val root = PiInstaller(MapPiPackage(updated), 11, contentFingerprint = "new").ensureInstalled()
+
+        assertTrue(File(root, "tasks/b.json").isFile)
+        assertFalse(File(root, "tasks/a.json").exists())
+        assertEquals("cached account state", File(root, "stock-cache.json").readText())
+        assertEquals("11:new", File(base, PiInstaller.PI_MARKER_NAME).readText())
+    }
+
+    @Test
+    fun `same fingerprint reuses installed resources`() {
+        val base = temp.newFolder("external")
+        every { AppPaths.ROOT } returns base
+        val pkg = MapPiPackage(files)
+        PiInstaller(pkg, 11, contentFingerprint = "same").ensureInstalled()
+        val reads = pkg.openCount
+
+        PiInstaller(pkg, 11, contentFingerprint = "same").ensureInstalled()
+
+        assertEquals(reads, pkg.openCount)
+    }
+
     /** agent 以 PI 根为工作目录，它写下的记录不能跟着升级一起没了 */
     @Test
     fun `versionCode 变化时保留包外的根级条目`() {

@@ -26,13 +26,13 @@ data class ResolutionPreset(val label: String, val resolution: DisplayResolution
 /**
  * 可选的预设列表：打包配方（build profile 的 `display.presets`）写了就整体替换内置两档，第一项是默认
  *
- * 配方的校验（横屏、dpi 范围、不重复）在构建期做完，这里只拆 `label|width|height|dpi`，拆不开的跳过
+ * 配方的校验（尺寸、dpi 范围、不重复）在构建期做完，这里只拆 `label|width|height|dpi`，拆不开的跳过
  */
 object ResolutionPresets {
 
     val builtIn: List<ResolutionPreset> = listOf(
-        ResolutionPreset("720P", DisplayResolution(1280, 720), 240),
-        ResolutionPreset("1080P", DisplayResolution(1920, 1080), 280),
+        ResolutionPreset("720P", DisplayResolution(720, 1280), 320),
+        ResolutionPreset("1080P", DisplayResolution(1080, 1920), 320),
     )
 
     val available: List<ResolutionPreset> by lazy { parse(BuildConfig.MAFW_RESOLUTION_PRESETS.toList()).ifEmpty { builtIn } }

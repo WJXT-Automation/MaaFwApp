@@ -28,6 +28,9 @@ interface PrivilegedServicePort {
     fun bind()
     fun unbind()
 
+    /** 只关闭发起恢复的那份连接，迟到的恢复不能关闭新服务。 */
+    fun unbindIfCurrent(service: RemoteService)
+
     /** 当前绑定用的后端；LogcatService 要跟主服务同后端、同拉起方式，未绑定时为 null */
     val currentBackend: RemoteBackend?
 

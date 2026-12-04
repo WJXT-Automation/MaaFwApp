@@ -9,6 +9,7 @@ import org.gradle.api.tasks.Sync
 import org.gradle.api.tasks.bundling.Zip
 import org.gradle.kotlin.dsl.configure
 import org.gradle.kotlin.dsl.register
+import java.security.MessageDigest
 import java.util.zip.ZipFile
 
 /**
@@ -81,6 +82,8 @@ class PiAssetsConventionPlugin : Plugin<Project> {
                 destinationDirectory.set(packedDir)
                 archiveFileName.set("pi.zip")
                 includeEmptyDirs = false
+                isPreserveFileTimestamps = false
+                isReproducibleFileOrder = true
                 doLast {
                     val archive = archiveFile.get().asFile
                     val entries = ZipFile(archive).use { it.size() }
@@ -88,8 +91,31 @@ class PiAssetsConventionPlugin : Plugin<Project> {
                 }
             }
 
-            tasks.named("preBuild") {
+            val writePiFingerprint = tasks.register("writePiFingerprint") {
+                group = "build"
+                description = "Hash the PI archive so same-version reinstalls refresh changed resources"
                 dependsOn(packPiArchive)
+                val archive = packPiArchive.flatMap { it.archiveFile }
+                val fingerprint = packedDir.map { it.file("pi.fingerprint") }
+                inputs.files(archive)
+                outputs.file(fingerprint)
+                onlyIf { archive.get().asFile.isFile }
+                doLast {
+                    val digest = MessageDigest.getInstance("SHA-256")
+                    archive.get().asFile.inputStream().buffered().use { input ->
+                        val buffer = ByteArray(128 * 1024)
+                        while (true) {
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            digest.update(buffer, 0, count)
+                        }
+                    }
+                    fingerprint.get().asFile.writeText(digest.digest().joinToString("") { "%02x".format(it) })
+                }
+            }
+
+            tasks.named("preBuild") {
+                dependsOn(writePiFingerprint)
             }
 
             packedDir.get().asFile.mkdirs()

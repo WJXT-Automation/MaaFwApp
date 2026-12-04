@@ -180,6 +180,7 @@ open class FakePrivilegedService : RemoteService {
     var visiblePackages: List<String>? = null
 
     override fun getVisiblePackages(displayId: Int): List<String>? = visiblePackages
+    override fun launchForegroundApp(packageName: String): Boolean = true
 
     var frameJpeg: ByteArray? = null
 
@@ -215,6 +216,13 @@ class FakePrivilegedServicePort(
     override fun bind() = Unit
     override fun unbind() {
         unbindCount++
+    }
+
+    override fun unbindIfCurrent(service: RemoteService) {
+        if (this.service !== service) return
+        unbind()
+        this.service = null
+        emit(PrivilegedServiceState.Disconnected)
     }
 
     override fun serviceOrNull(): RemoteService? = service

@@ -309,8 +309,13 @@
     <string name="schedule_next_trigger">Next %1$s</string>
     <string name="schedule_next_none">Incomplete rule, will not fire</string>
     <string name="schedule_disabled">Disabled</string>
-    <string name="schedule_foreground_reminder_title">Foreground mode only supports scheduled reminders</string>
-    <string name="schedule_foreground_reminder_hint">Switch to background mode to use automatic starts</string>
+    <string name="schedule_foreground_reminder_title">Foreground schedules can start automatically</string>
+    <string name="schedule_foreground_reminder_hint">Wakes and unlocks the device, then opens the game after a countdown. Uses the main screen and hides control overlays. Stop from the notification; avoid interacting with the game during a run. A computer connection is not required.</string>
+    <string name="runner_foreground_target_missing">Foreground schedules need foreground_start_app in the controller declaration. Update the resource package.</string>
+    <string name="runner_foreground_launch_failed">Could not confirm %1$s on the main screen. Schedule stopped; check installation and launch permissions.</string>
+    <string name="run_log_foreground_launch">Foreground schedule: opening %1$s (attempt %2$d)</string>
+    <string name="run_log_foreground_ready">Foreground schedule: confirmed %1$s on the main screen; starting tasks</string>
+    <string name="notification_stop_run">Stop tasks</string>
     <string name="schedule_exact_alarm_blocked">Exact alarms are not allowed</string>
     <string name="schedule_exact_alarm_hint">Without it, schedules may be delayed by the system or fail to start</string>
     <string name="schedule_exact_alarm_settings">Exact alarm settings</string>
@@ -523,6 +528,8 @@
     <string name="msg_fail_privileged_reported_finished">Privileged process reported the run already finished</string>
     <string name="msg_reject_already_running">A run is already in progress</string>
     <string name="msg_reject_stop_failed">Failed to stop</string>
+    <string name="msg_fail_stop_timeout">Stopping exceeded 15 seconds. Execution process reset; start again</string>
+    <string name="msg_fail_agent_exited">Agent exited unexpectedly: %1$s (exit code %2$d). Run aborted; check the crash log</string>
     <string name="msg_reject_setup_failed">Privileged process initialization failed</string>
     <string name="msg_reject_switch_display_mode">Failed to switch display mode: %1$s</string>
     <string name="msg_reject_primary_capture">Failed to start primary screen capture</string>
@@ -825,7 +832,7 @@
 
     <!-- Foreground mode: primary display size and control panel -->
     <string name="foreground_resolution_title">Screen resolution</string>
-    <string name="foreground_resolution_hint">Foreground mode works on the main screen and needs a 16:9 picture. The change affects the whole system, so reset it when you are done</string>
+    <string name="foreground_resolution_hint">Foreground mode works on the main screen and needs a 16:9 picture (9:16 in portrait). The change affects the whole system, so reset it when you are done</string>
     <string name="foreground_resolution_apply">Change resolution</string>
     <string name="foreground_resolution_reset">Reset resolution</string>
     <string name="foreground_resolution_applied">Changed to %1$s</string>

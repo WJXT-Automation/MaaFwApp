@@ -68,10 +68,15 @@ class MaaFrameworkRunnerPort(
     private val servicePort: PrivilegedServicePort,
     /** 取值函数而不是实例：sink → RunJournal → FocusDispatcher → RunnerPort 成环，构造时解析会栈溢出 */
     private val textInputSink: () -> ITextInputSink,
+    /** 应用内启动前台任务时，在采集主屏之前让出助手窗口。 */
+    private val beforePrimaryCapture: suspend () -> Unit = {},
 ) : RunnerPort {
 
     private val _state = MutableStateFlow(RunnerState())
     override val state: StateFlow<RunnerState> = _state.asStateFlow()
+
+    @Volatile
+    private var executionFailure: Pair<String, UiText>? = null
 
     private val _events = MutableSharedFlow<RunnerEventEnvelope>(
         extraBufferCapacity = 256,
@@ -117,6 +122,13 @@ class MaaFrameworkRunnerPort(
             }
         }
         scope.launch { reconcileWhileRunning() }
+        scope.launch {
+            _state.map { it.phase to it.activeExecution?.executionId }.distinctUntilChanged().collectLatest { (phase, executionId) ->
+                if (phase != RunnerPhase.Stopping || executionId == null) return@collectLatest
+                delay(STOP_GRACE_MS)
+                resetRun(executionId, servicePort.serviceOrNull(), uiTextOf(R.string.msg_fail_stop_timeout))
+            }
+        }
     }
 
     /**
@@ -159,30 +171,39 @@ class MaaFrameworkRunnerPort(
     }
 
     private suspend fun remoteRunning(): Boolean? = withContext(MaaDispatchers.IO) {
-        runCatching { servicePort.serviceOrNull()?.isRunning() }.getOrNull()
+        try {
+            servicePort.serviceOrNull()?.bounded("isRunning", STATUS_CALL_TIMEOUT_MS) { it.isRunning() }
+        } catch (cancellation: CancellationException) {
+            throw cancellation
+        } catch (throwable: Throwable) {
+            Timber.w(throwable, "Failed to reconcile runner state")
+            null
+        }
     }
 
     /**
      * 用 getAndUpdate 原子判并换：真正的 onFinished 可能刚好抢在前头落地，
      * 那一份结果比这里编的准，不能覆盖
      */
-    private fun abortRun(resultReason: UiText, logMessage: String) {
+    private fun abortRun(resultReason: UiText, logMessage: String, executionId: String? = null) {
         val previous = _state.getAndUpdate { current ->
-            if (!current.phase.isBusy) {
+            if (!current.phase.isBusy || (executionId != null && current.activeExecution?.executionId != executionId)) {
                 current
             } else {
+                val reason = executionFailure?.takeIf { it.first == current.activeExecution?.executionId }?.second ?: resultReason
                 RunnerState(
                     phase = RunnerPhase.Idle,
                     latestResult = ExecutionResult.Failed(
-                        resultReason,
+                        reason,
                         current.activeExecution?.taskResults.orEmpty(),
                     ),
                 )
             }
         }
-        if (previous.phase.isBusy) {
+        if (previous.phase.isBusy && (executionId == null || previous.activeExecution?.executionId == executionId)) {
             previous.activeExecution?.let {
-                val result = ExecutionResult.Failed(resultReason, it.taskResults)
+                val reason = executionFailure?.takeIf { failure -> failure.first == it.executionId }?.second ?: resultReason
+                val result = ExecutionResult.Failed(reason, it.taskResults)
                 _events.tryEmit(RunnerEventEnvelope(it.executionId, it.currentTaskLabel, RunnerEvent.ExecutionFinished(result)))
             }
             Timber.w(logMessage)
@@ -245,6 +266,10 @@ class MaaFrameworkRunnerPort(
 
         fun onAgentExited(index: Int, exec: String?, exitCode: Int, crashReport: String?) {
             emit(RunnerEvent.AgentExited(index, exec.orEmpty(), exitCode, crashReport, agentName(index)))
+            if (_state.value.activeExecution?.executionId != executionId) return
+            executionFailure = executionId to uiTextOf(R.string.msg_fail_agent_exited, agentName(index) ?: exec.orEmpty(), exitCode)
+            // Agent 已死，继续等 custom RPC 不会恢复。照常请求停止，超时再销毁本轮的服务。
+            scope.launch(MaaDispatchers.IO) { requestStop(executionId) }
         }
 
         // 不碰 completedTaskCount：那是 onTaskFinished 的账，两边各记一套会在丢事件时永久漂
@@ -270,7 +295,8 @@ class MaaFrameworkRunnerPort(
             val execution = _state.value.activeExecution?.takeIf { it.executionId == executionId } ?: return
             // 同一 Stub 的回调按序到达，此刻 taskResults 已是全量，marker 与 state 用同一份结局
             val results = execution.taskResults
-            val result = when (outcome) {
+            val fatal = executionFailure?.takeIf { it.first == executionId }?.second
+            val result = if (fatal != null) ExecutionResult.Failed(fatal, results) else when (outcome) {
                 RunOutcome.COMPLETED -> ExecutionResult.Completed(results)
                 RunOutcome.COMPLETED_WITH_FAILURES -> ExecutionResult.CompletedWithFailures(results)
                 RunOutcome.CANCELLED -> ExecutionResult.Cancelled(results)
@@ -361,22 +387,43 @@ class MaaFrameworkRunnerPort(
     }
 
     override suspend fun stop(): RunnerCommandResult {
-        val phase = _state.value.phase
-        if (!phase.isBusy) {
+        val current = _state.value
+        if (!current.phase.isBusy) {
             // 幂等：没在跑也算受理，UI 不必先查状态
             return RunnerCommandResult.Accepted
         }
-        _state.update { it.copy(phase = RunnerPhase.Stopping) }
-        return withContext(MaaDispatchers.IO) {
-            runCatching { servicePort.serviceOrNull()?.stopRun() }
-                .fold(
-                    onSuccess = { RunnerCommandResult.Accepted },
-                    onFailure = {
-                        Timber.w(it, "Failed to stop run")
-                        RunnerCommandResult.Rejected(if (it.message.isNullOrBlank()) uiTextOf(R.string.msg_reject_stop_failed) else uiTextFromFramework(it.message))
-                    },
-                )
+        val executionId = current.activeExecution?.executionId ?: return RunnerCommandResult.Accepted
+        return requestStop(executionId)
+    }
+
+    private suspend fun requestStop(executionId: String): RunnerCommandResult {
+        _state.update { current ->
+            if (current.activeExecution?.executionId == executionId) current.copy(phase = RunnerPhase.Stopping) else current
         }
+        if (_state.value.activeExecution?.executionId != executionId) return RunnerCommandResult.Accepted
+        return withContext(MaaDispatchers.IO) {
+            val service = servicePort.serviceOrNull()
+            try {
+                check(service != null && service.bounded("stopRun", STOP_CALL_TIMEOUT_MS) { it.stopRun() }) { "stopRun not accepted" }
+                RunnerCommandResult.Accepted
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (throwable: Throwable) {
+                Timber.w(throwable, "Failed to stop run")
+                val reason = uiTextOf(R.string.msg_reject_stop_failed)
+                resetRun(executionId, service, reason)
+                RunnerCommandResult.Rejected(reason, throwable)
+            }
+        }
+    }
+
+    private fun resetRun(executionId: String, service: RemoteService?, reason: UiText) {
+        if (_state.value.activeExecution?.executionId != executionId) return
+        if (executionFailure?.first != executionId) executionFailure = executionId to reason
+        // destroy 是 oneway；服务自带 5 秒硬退出期限。下轮 connect 也会先清理旧进程，
+        // 不让一份尚未停止的 native worker 与新任务同时操作游戏。
+        if (service != null) servicePort.unbindIfCurrent(service)
+        abortRun(reason, "resetting unfinished run $executionId", executionId)
     }
 
     /**
@@ -404,6 +451,7 @@ class MaaFrameworkRunnerPort(
         service: RemoteService,
         executionId: String,
     ): UiText? {
+        if (_state.value.activeExecution?.executionId != executionId) return uiTextOf(R.string.msg_reject_stop_failed)
         // 调试模式：把 app + 特权进程的 logcat 抓到 external/debug/logcat（对齐 MaaMeow）。
         // 跟主服务同后端；bind 只在首次生效，startCapture 对已抓的 pid 是空操作。
         // 排在 setup 之前：它不依赖 setup，而 setup 失败正是最需要现场的时候
@@ -429,6 +477,7 @@ class MaaFrameworkRunnerPort(
         runCatching { service.setTextInputSink(textInputSink()) }
             .onFailure { Timber.w(it, "setTextInputSink failed") }
         val mode = runMode()
+        if (mode == RunMode.FOREGROUND) beforePrimaryCapture()
         if (!service.bounded("setVirtualDisplayMode") { it.setVirtualDisplayMode(mode.displayMode) }) {
             return uiTextOf(R.string.msg_reject_switch_display_mode, mode)
         }
@@ -470,12 +519,16 @@ class MaaFrameworkRunnerPort(
                 mapOf(PiAgentEnv.USER_DATA_DIR_KEY to piRoot.absolutePath) + plan.piEnv
             },
         )
+        if (_state.value.activeExecution?.executionId != executionId) return uiTextOf(R.string.msg_reject_stop_failed)
         if (!service.startRun(runPlanWireJson.encodeToString(payload))) {
             return uiTextOf(R.string.msg_reject_service_rejected)
         }
+        if (_state.value.activeExecution?.executionId != executionId) {
+            servicePort.unbindIfCurrent(service)
+            return uiTextOf(R.string.msg_reject_stop_failed)
+        }
         if (shouldRetryStop(executionId)) {
-            runCatching { service.stopRun() }
-                .onFailure { Timber.w(it, "Failed to retry stop after run start") }
+            requestStop(executionId)
         }
         return null
     }
@@ -523,6 +576,10 @@ class MaaFrameworkRunnerPort(
     }
 
     private companion object {
+        const val STOP_CALL_TIMEOUT_MS = 5_000L
+        const val STOP_GRACE_MS = 15_000L
+        const val STATUS_CALL_TIMEOUT_MS = 3_000L
+
         /** 对账间隔：Running / Stopping 期问，问一次是一次 binder 往返，不必更密 */
         const val RECONCILE_INTERVAL_MS = 5_000L
 

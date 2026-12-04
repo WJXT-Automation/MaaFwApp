@@ -302,8 +302,13 @@
     <string name="schedule_next_trigger">下次 %1$s</string>
     <string name="schedule_next_none">规则不完整，不会触发</string>
     <string name="schedule_disabled">已停用</string>
-    <string name="schedule_foreground_reminder_title">前台模式仅支持到点提醒功能</string>
-    <string name="schedule_foreground_reminder_hint">如需使用自动启动，请切换为后台模式</string>
+    <string name="schedule_foreground_reminder_title">前台模式支持定时自动运行</string>
+    <string name="schedule_foreground_reminder_hint">到点会唤醒解锁，倒计时后打开游戏并使用主屏。运行期间隐藏悬浮窗，可从通知栏停止；请勿同时操作游戏。云手机不需要电脑保持连接。</string>
+    <string name="runner_foreground_target_missing">前台定时缺少目标应用声明，请更新包含 foreground_start_app 的资源包</string>
+    <string name="runner_foreground_launch_failed">未确认 %1$s 已显示在主屏，本次定时停止；请检查游戏安装与启动权限</string>
+    <string name="run_log_foreground_launch">前台定时：打开 %1$s（第 %2$d 次）</string>
+    <string name="run_log_foreground_ready">前台定时：已确认 %1$s 在主屏，开始任务</string>
+    <string name="notification_stop_run">停止任务</string>
     <string name="schedule_exact_alarm_blocked">系统未允许精确闹钟</string>
     <string name="schedule_exact_alarm_hint">未允许时定时可能被系统延后，甚至无法启动</string>
     <string name="schedule_exact_alarm_settings">精确闹钟设置</string>
@@ -515,6 +520,8 @@
     <string name="msg_fail_privileged_reported_finished">特权进程报告本轮已结束</string>
     <string name="msg_reject_already_running">已有执行在进行中</string>
     <string name="msg_reject_stop_failed">停止失败</string>
+    <string name="msg_fail_stop_timeout">停止超过 15 秒未完成，已重置执行进程，请重新开始</string>
+    <string name="msg_fail_agent_exited">Agent 意外退出：%1$s（退出码 %2$d），本轮已中止，请检查崩溃日志</string>
     <string name="msg_reject_setup_failed">特权进程初始化失败</string>
     <string name="msg_reject_switch_display_mode">切换显示模式失败：%1$s</string>
     <string name="msg_reject_primary_capture">主屏采集启动失败</string>
@@ -812,7 +819,7 @@
 
     <!-- 前台模式：主屏分辨率与操作面板 -->
     <string name="foreground_resolution_title">屏幕分辨率</string>
-    <string name="foreground_resolution_hint">前台模式在主屏上直接操作，需要 16:9 的画面比例。改动会影响整个系统，用完记得重置</string>
+    <string name="foreground_resolution_hint">前台模式在主屏上直接操作，需要 16:9 的画面比例（竖屏为 9:16）。改动会影响整个系统，用完记得重置</string>
     <string name="foreground_resolution_apply">修改分辨率</string>
     <string name="foreground_resolution_reset">重置分辨率</string>
     <string name="foreground_resolution_applied">已改为 %1$s</string>

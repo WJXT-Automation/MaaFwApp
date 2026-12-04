@@ -5,10 +5,8 @@ import com.aliothmoon.maafw.domain.RunMode
 import com.aliothmoon.maafw.i18n.uiTextOf
 
 /**
- * 前台模式不跑定时触发的那一轮：没人看着的执行不该强占主屏
- *
- * 只拦 [RunTrigger.Schedule]——悬浮窗手动开跑是前台模式的正路（人就在屏幕前），
- * 应用内入口的拦截在 `SessionViewModel.start(surface)`，那里才看得到 surface
+ * 前台定时必须声明目标应用，避免从桌面或其他应用开始盲点。
+ * 启用定时规则即允许到点使用主屏；唤醒、倒计时和目标应用确认由环境挂载物完成。
  */
 object ForegroundModePrecheck : RunPrecheck {
 
@@ -17,8 +15,9 @@ object ForegroundModePrecheck : RunPrecheck {
     override val id: String = ID
 
     override suspend fun evaluate(ctx: RunContext): Verdict =
-        if (ctx.runMode == RunMode.FOREGROUND && ctx.trigger is RunTrigger.Schedule) {
-            Verdict.Block(uiTextOf(R.string.runner_foreground_schedule_blocked))
+        if (ctx.runMode == RunMode.FOREGROUND && ctx.trigger is RunTrigger.Schedule &&
+            ctx.plan.foregroundStartApp() == null) {
+            Verdict.Block(uiTextOf(R.string.runner_foreground_target_missing))
         } else {
             Verdict.Pass
         }

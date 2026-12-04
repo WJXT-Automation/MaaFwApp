@@ -36,9 +36,9 @@ internal fun Project.signingSetting(envName: String, key: String): String =
 internal fun Project.maaFrameworkVersion(): String =
     rootProject.file(".maafwversion").takeIf { it.isFile }?.readText()?.trim().orEmpty()
 
-/** Comma separated list switch, read from local.properties only */
+/** Comma separated list switch; command-line -P overrides the machine-local default. */
 internal fun Project.listSetting(key: String): List<String> =
-    (loadLocalProperties().getProperty(key) ?: "").split(',')
+    (providers.gradleProperty(key).orNull ?: loadLocalProperties().getProperty(key) ?: "").split(',')
         .map(String::trim)
         .filter(String::isNotEmpty)
 

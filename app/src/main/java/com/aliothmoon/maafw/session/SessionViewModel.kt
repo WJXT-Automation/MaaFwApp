@@ -892,14 +892,10 @@ class SessionViewModel(
     /**
      * 发起本身在 [RunLauncher]（进程级，定时触发共用同一条）；这里只把结局翻成 UI 消息
      *
-     * 前台拦截分两层：这里拦应用内入口（前台模式没有应用内的预览环境），
-     * ForegroundModePrecheck 拦定时（没人看着的那轮不占主屏）；悬浮窗手动放行
+     * 应用内和悬浮窗均可手动启动前台任务；采集前由 RunnerPort 让出主屏。
+     * 前台定时复用此链路，由环境挂载物先唤醒、撤遮挡并打开声明的目标应用。
      */
     private suspend fun start(surface: TaskSurface, acknowledged: Set<ConfirmToken>, startFromInstanceId: String?) {
-        if (surface == TaskSurface.InApp && appSettings.runMode.value == RunMode.FOREGROUND) {
-            emitEffect(SessionEffect.ShowMessage(uiTextOf(R.string.runner_foreground_blocked)))
-            return
-        }
         // 悬浮窗里弹不了确认框：提醒类照跑，由运行日志兜底
         val trigger = when (surface) {
             TaskSurface.InApp -> RunTrigger.Manual

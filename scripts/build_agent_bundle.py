@@ -214,9 +214,9 @@ def requirement_name(spec: str) -> str:
 # ---------------------------------------------------------------- core
 
 
-def fetch_core(abi: str, repo: str, tag: str, work: Path) -> Path:
+def fetch_core(abi: str, repo: str, tag: str, core_python: str, work: Path) -> Path:
     """下载并解包内核，两步都以 .maafw 里已有的产物为准，不重复拉"""
-    asset = f"agent-core-{CORE_PY}-{abi}.tar.gz"
+    asset = f"agent-core-{core_python}-{abi}.tar.gz"
     # 资产名只带 CPython 版本，换 maafw 版本时同名；缓存不按 tag 分目录会把旧内核当新的用
     archive = work / "download" / tag / asset
     if not archive.is_file() or archive.stat().st_size == 0:
@@ -232,7 +232,7 @@ def fetch_core(abi: str, repo: str, tag: str, work: Path) -> Path:
 
     # 归档里就是 <abi>/bundle/，各 ABI 天然不撞；重解时只清自己那棵，
     # 清整个 core-<tag> 会把同目录下另一个 ABI 一起端了
-    extracted = work / f"core-{tag}"
+    extracted = work / f"core-{tag}-{core_python}"
     bundle = extracted / abi / "bundle"
     if not (bundle / CORE_MANIFEST).is_file():
         rmtree(bundle.parent)
@@ -570,6 +570,7 @@ def main() -> int:
     parser.add_argument("--core", help="local core directory or tar.gz instead of downloading")
     parser.add_argument("--core-repo", default=CORE_REPO, help=f"default {CORE_REPO}")
     parser.add_argument("--core-tag", default=CORE_TAG, help=f"default {CORE_TAG}")
+    parser.add_argument("--core-python", default=CORE_PY, help=f"core Python version, default {CORE_PY}")
     parser.add_argument("--work", help=f"download and unpack directory, default {WORK_DIR}")
     args = parser.parse_args()
 
@@ -590,7 +591,7 @@ def main() -> int:
             core = (
                 local_core(args.core, abi, staging)
                 if args.core
-                else fetch_core(abi, args.core_repo, args.core_tag, work)
+                else fetch_core(abi, args.core_repo, args.core_tag, args.core_python, work)
             )
             build(core, out, abi, args, work)
     finally:

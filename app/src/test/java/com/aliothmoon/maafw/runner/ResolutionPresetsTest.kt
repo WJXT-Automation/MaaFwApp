@@ -6,9 +6,9 @@ import org.junit.Test
 class ResolutionPresetsTest {
 
     @Test
-    fun `内置两档是 720P@240 与 1080P@280`() {
+    fun `内置两档采用竖屏`() {
         assertEquals(
-            listOf("1280x720@240", "1920x1080@280"),
+            listOf("720x1280@320", "1080x1920@320"),
             ResolutionPresets.builtIn.map { it.id },
         )
     }
@@ -22,11 +22,11 @@ class ResolutionPresetsTest {
 
     @Test
     fun `按 id 取预设，找不到或为空落到默认档`() {
-        assertEquals(ResolutionPresets.builtIn[1], ResolutionPresets.resolve("1920x1080@280"))
+        assertEquals(ResolutionPresets.builtIn[1], ResolutionPresets.resolve("1080x1920@320"))
         assertEquals(ResolutionPresets.default, ResolutionPresets.resolve(""))
         assertEquals(ResolutionPresets.default, ResolutionPresets.resolve(null))
         // 同尺寸换了 dpi 就是另一档：profile 改了 dpi，旧选择回到默认
-        assertEquals(ResolutionPresets.default, ResolutionPresets.resolve("1920x1080@320"))
+        assertEquals(ResolutionPresets.default, ResolutionPresets.resolve("1080x1920@480"))
     }
 
     @Test
