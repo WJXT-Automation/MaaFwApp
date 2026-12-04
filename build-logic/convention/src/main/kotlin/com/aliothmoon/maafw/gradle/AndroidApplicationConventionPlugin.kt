@@ -62,7 +62,12 @@ class AndroidApplicationConventionPlugin : Plugin<Project> {
             android.defaultConfig {
                 applicationId = maafwApplicationId()
                 targetSdk = TARGET_SDK
-                versionCode = gitVersionCode()
+                val pinnedVersionCode = textSetting("build.versionCode", "BUILD_VERSION_CODE")
+                versionCode = if (pinnedVersionCode == null) gitVersionCode() else {
+                    requireNotNull(pinnedVersionCode.toIntOrNull()?.takeIf { it > 0 }) {
+                        "build.versionCode must be a positive Android version code"
+                    }
+                }
                 val pinnedVersionName = textSetting("build.versionName", "BUILD_VERSION_NAME")
                 versionName = pinnedVersionName ?: gitVersionName()
 
